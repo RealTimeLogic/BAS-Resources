@@ -163,24 +163,6 @@ local function deferred()
       print"Tutorials are up-to-date!"
    end
 
-   local function execPreload(appenv,zipname)
-      local ok,err
-      if appenv.io:stat".preload" then
-         local f
-         f,err = appenv.io:loadfile(".preload",appenv)
-         if f then
-            ok, err = pcall(f)
-            if ok then err=nil end
-         end
-      else
-         print(fmt("Info: %s/.preload not found",zipname))
-      end
-      if err then
-         return nil,err
-      end
-      return true
-   end
-
    apptab={} -- Keep references here so apps do not GC
  
    local function start(zipname,appname)
@@ -194,7 +176,8 @@ local function deferred()
             local appenv=setmetatable({io=io,dir=resrdr},{__index=_G})
             appenv.app = appenv
             local ok
-            ok,err=execPreload(appenv,zipname)
+            -- Use Mako startup so each child receives its private appreq loader.
+            ok,err=mako.execPreload(appenv,zipname)
             if not err then
                resrdr:lspfilter(appenv)
                table.insert(apptab,resrdr)
