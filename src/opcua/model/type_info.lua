@@ -1,10 +1,10 @@
 local const = require("opcua.const")
+local hierarchy = require("opcua.model.hierarchy")
 
 local AttributeId = const.AttributeId
 local NodeClass = const.NodeClass
 
 local HAS_ENCODING = "i=38"
-local HAS_SUBTYPE = "i=45"
 
 -- These are the built-in types for which model.encoding provides a codec.
 local CODEC_BASES = {
@@ -41,14 +41,6 @@ TypeInfo.__index = TypeInfo
 
 local function attribute(node, attributeId, name)
   return node.Attrs[name] or node.Attrs[attributeId]
-end
-
-local function directParent(node)
-  for _, ref in ipairs(node.Refs or {}) do
-    if ref.type == HAS_SUBTYPE and ref.isForward == false then
-      return ref.target
-    end
-  end
 end
 
 local function encodingKind(node)
@@ -91,7 +83,7 @@ local function baseId(nodes, node)
     if CODEC_BASES[nodeId] then
       return nodeId
     end
-    local parentId = directParent(node)
+    local parentId = hierarchy.directSupertypeId(node)
     if parentId ~= nil and CODEC_BASES[parentId] then
       return parentId
     end
@@ -177,7 +169,7 @@ local function resolve(nodes, nodeId)
   local info = {
     DataTypeId =
       attribute(dataType, AttributeId.NodeId, "NodeId"),
-    BaseDataType = directParent(dataType),
+    BaseDataType = hierarchy.directSupertypeId(dataType),
     BaseId = baseId(nodes, dataType),
     BinaryId = ids.Binary,
     JsonId = ids.Json,

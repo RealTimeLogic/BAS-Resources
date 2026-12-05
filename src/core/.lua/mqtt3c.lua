@@ -1,4 +1,4 @@
---MQTT 3.1.1 Client. Copyright Real Time Logic.
+--MQTT 3.1.1 Client. Copyright Real Time Logic 2026.
 
 local fmt,schar,sbyte,ssub=string.format,string.char,string.byte,string.sub
 local h2n,n2h=ba.socket.h2n,ba.socket.n2h
@@ -232,7 +232,7 @@ function C:disconnect()
    return ok,err
 end
 
-function C:close() pcall(function() self:disconnect() end) end
+function C:close() pcall(self.disconnect,self) end
 C.__gc=C.close
 C.__close=C.close
 

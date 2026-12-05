@@ -4,6 +4,7 @@ local compat = require("opcua.compat")
 local const = require("opcua.const")
 local status = require("opcua.status_codes")
 local tools = require("opcua.tools")
+local eventFilter = require("opcua.events.filter")
 
 local Good = status.Good
 local Mode = const.MonitoringMode
@@ -12,6 +13,10 @@ local Deadband = const.DeadbandType
 local Attr = const.AttributeId
 local InfoTypeDataValue = 0x400
 local Overflow = 0x080
+
+local NORMAL = 1
+local LATE = 2
+local KEEPALIVE = 3
 
 local M = {}
 M.__index = M
@@ -27,32 +32,12 @@ local function clamp(v, lo, hi)
   return v
 end
 
-local function same(a, b)
-  if type(a) ~= type(b) then
-    return false
-  end
-  if type(a) ~= "table" then
-    return a == b
-  end
-  for k, v in pairs(a) do
-    if not same(v, b[k]) then
-      return false
-    end
-  end
-  for k in pairs(b) do
-    if a[k] == nil then
-      return false
-    end
-  end
-  return true
-end
-
 local function changed(item, value)
-  local old = item.last
+  local old = item.Last
   if old == nil then
     return true
   end
-  local trigger = item.trigger
+  local trigger = item.Trigger
   if old.StatusCode ~= value.StatusCode then
     return true
   end
@@ -61,11 +46,11 @@ local function changed(item, value)
   end
 
   local a, b = old.Value, value.Value
-  if item.deadband and item.deadband > 0 and type(a) == "number" and type(b) == "number" then
-    if math.abs(a - b) > item.deadband then
+  if item.Deadband and item.Deadband > 0 and type(a) == "number" and type(b) == "number" then
+    if math.abs(a - b) > item.Deadband then
       return true
     end
-  elseif not same(a, b) then
+  elseif not tools.deepEqual(a, b) then
     return true
   end
   return trigger == Trigger.StatusValueTimestamp and
@@ -87,98 +72,222 @@ end
 
 local function available(sub)
   local result = {}
-  for i = 1, #sub.retransmitOrder do
-    result[i] = sub.retransmitOrder[i]
+  for i = 1, #sub.RetransmitOrder do
+    result[i] = sub.RetransmitOrder[i]
   end
   return result
 end
 
-local function createResult(code)
-  return {StatusCode = code, MonitoredItemId = 0, RevisedSamplingInterval = 0,
-    RevisedQueueSize = 0, FilterResult = {TypeId = "i=0"}}
+-- Advance a nonzero UInt32 counter, wrapping at its maximum value.
+local function nextCounterValue(value)
+  return value == 0xFFFFFFFF and 1 or value + 1
 end
 
-local function modifyResult(code)
-  return {StatusCode = code, RevisedSamplingInterval = 0, RevisedQueueSize = 0,
-    FilterResult = {TypeId = "i=0"}}
+local function nextSequence(sub)
+  local sequence = sub.Sequence
+  sub.Sequence = nextCounterValue(sequence)
+  return sequence
+end
+
+local function deliverStatusChange(session)
+  local changes = session.StatusChanges
+  if not changes[1] or not session.PublishRequests[1] then
+    return false
+  end
+
+  local change = table.remove(changes, 1)
+  local publish = table.remove(session.PublishRequests, 1)
+  publish.respond({
+    SubscriptionId = change.SubscriptionId,
+    AvailableSequenceNumbers = {},
+    MoreNotifications = false,
+    NotificationMessage = change.NotificationMessage,
+    Results = publish.Results,
+    DiagnosticInfos = {},
+  })
+  return true
+end
+
+local function failPublishRequests(session, code)
+  for _, publish in ipairs(session.PublishRequests) do
+    publish.respond(nil, code)
+  end
+  session.PublishRequests = {}
+end
+
+-- Assign a Subscription-wide order to a queued notification.
+local function stamp(item, value)
+  local owner = item.Sub or item
+  owner.NextNotificationOrdinal = owner.NextNotificationOrdinal or 1
+  value.QueueOrdinal = owner.NextNotificationOrdinal
+  owner.NextNotificationOrdinal = owner.NextNotificationOrdinal + 1
+  return value
+end
+
+-- Add a notification at the requested queue position.
+local function enqueue(item, value, index)
+  value = stamp(item, value)
+  if index then
+    table.insert(item.Queue, index, value)
+  else
+    item.Queue[#item.Queue + 1] = value
+  end
+end
+
+-- Remove private queue metadata before publishing a notification.
+local function dequeue(item)
+  local value = table.remove(item.Queue, 1)
+  if value.QueueOverflow then item.OverflowQueued = false end
+  value.QueueOrdinal = nil
+  value.QueueOverflow = nil
+  return value
+end
+
+-- Return items in stable MonitoredItemId order.
+local function sortedItems(items)
+  local result = {}
+  for key, value in pairs(items) do
+    result[#result + 1] = type(value) == "table" and value or key
+  end
+  table.sort(result, function(left, right) return left.Id < right.Id end)
+  return result
+end
+
+-- result for CreateMonitoredItems response
+local function createResult(code, filterResult)
+  return {
+    StatusCode = code,
+    MonitoredItemId = 0,
+    RevisedSamplingInterval = 0,
+    RevisedQueueSize = 0,
+    FilterResult = filterResult or {TypeId = "i=0"}
+  }
+end
+
+-- result for ModifyMonitoredItems response
+local function modifyResult(code, filterResult)
+  return {
+    StatusCode = code,
+    RevisedSamplingInterval = 0,
+    RevisedQueueSize = 0,
+    FilterResult = filterResult or {TypeId = "i=0"}
+  }
 end
 
 function M.new(services, config)
   local c = config.subscriptions or {}
+  local maxQueueSize = c.maxQueueSize or 8
   local manager = {
-    services = services,
-    subscriptions = {},
-    watched = {},
-    nextSubscriptionId = 1,
-    nextMonitoredItemId = 1,
-    minPublishingInterval = c.minPublishingInterval or 50,
-    maxPublishingInterval = c.maxPublishingInterval or 3600000,
-    minSamplingInterval = c.minSamplingInterval or 10,
-    maxSubscriptionsPerSession = c.maxSubscriptionsPerSession or 2,
-    maxMonitoredItemsPerSubscription = c.maxMonitoredItemsPerSubscription or 16,
-    maxPublishRequestsPerSession = c.maxPublishRequestsPerSession or 2,
-    maxQueueSize = c.maxQueueSize or 8,
-    maxRetransmitQueueSize = c.maxRetransmitQueueSize or 8,
-    tickInterval = c.tickInterval or 20,
+    Services = services,
+    Subscriptions = {},
+    Watched = {},
+    EventItems = {},
+    NextSubscriptionId = 1,
+    NextMonitoredItemId = 1,
+    MinPublishingInterval = c.minPublishingInterval or 50,
+    MaxPublishingInterval = c.maxPublishingInterval or 3600000,
+    MinSamplingInterval = c.minSamplingInterval or 10,
+    MaxSubscriptionsPerSession = c.maxSubscriptionsPerSession or 2,
+    MaxMonitoredItemsPerSubscription = c.maxMonitoredItemsPerSubscription or 16,
+    MaxPublishRequestsPerSession = c.maxPublishRequestsPerSession or 2,
+    MaxQueueSize = maxQueueSize,
+    DefaultEventQueueSize = clamp(c.defaultEventQueueSize or maxQueueSize, 1, maxQueueSize),
+    MaxRetransmitQueueSize = c.maxRetransmitQueueSize or 8,
+    TickInterval = c.tickInterval or 20,
   }
 
   return setmetatable(manager, M)
 end
 
 function M:start()
-  if self.timer then
+  if self.Timer then
     return
   end
-  self.timer = compat.timer(function() self:tick(); return true end)
-  self.timer:set(self.tickInterval)
+  self.Timer = compat.timer(function()
+    self:tick()
+    return true
+  end)
+
+  self.Timer:set(self.TickInterval)
 end
 
 function M:shutdown()
-  if self.timer then
-    self.timer:cancel()
-    self.timer = nil
+  if self.Timer then
+    self.Timer:cancel()
+    self.Timer = nil
   end
-  for nodeId, watch in pairs(self.watched) do
-    self.services:removeWriteHook(nodeId, watch.hook)
+  for nodeId, watch in pairs(self.Watched) do
+    self.Services:removeWriteHook(nodeId, watch.Hook)
   end
-  self.watched, self.subscriptions = {}, {}
+
+  self.Watched = {}
+  self.EventItems = {}
+  self.Subscriptions = {}
 end
 
 function M:revise(req, sub)
-  local interval = clamp(req.RequestedPublishingInterval,
-    self.minPublishingInterval, self.maxPublishingInterval)
-  local keepAlive = math.max(1, math.floor(req.RequestedMaxKeepAliveCount or 1))
-  local lifetime = math.max(3 * keepAlive,
-    math.floor(req.RequestedLifetimeCount or (3 * keepAlive)))
-  sub.interval, sub.keepAlive, sub.lifetime = interval, keepAlive, lifetime
-  sub.maxNotifications = math.max(0, math.floor(req.MaxNotificationsPerPublish or 0))
-  sub.priority = req.Priority or sub.priority or 0
+  sub.Interval = clamp(req.RequestedPublishingInterval,
+    self.MinPublishingInterval, self.MaxPublishingInterval)
+  sub.KeepAlive = math.max(1, req.RequestedMaxKeepAliveCount)
+  sub.Lifetime = math.max(3 * sub.KeepAlive, req.RequestedLifetimeCount)
+  sub.Priority = req.Priority
+  sub.MaxNotifications = math.max(0, req.MaxNotificationsPerPublish)
 end
 
 function M:createSubscription(session, req)
-  if session.subscriptionCount >= self.maxSubscriptionsPerSession then
+  if session.SubscriptionCount >= self.MaxSubscriptionsPerSession then
     error(status.BadTooManySubscriptions)
   end
-  local id = self.nextSubscriptionId
-  self.nextSubscriptionId = id + 1
+  local id = self.NextSubscriptionId
+  -- Skip IDs still owned by active subscriptions after wrapping.
+  while self.Subscriptions[id] do
+    id = nextCounterValue(id)
+    if id == self.NextSubscriptionId then
+      error(status.BadTooManySubscriptions)
+    end
+  end
+  self.NextSubscriptionId = nextCounterValue(id)
   local now = compat.timestamp()
   local sub = {
-    id = id, session = session, enabled = req.PublishingEnabled ~= false,
-    items = {}, itemCount = 0, sequence = 1, retransmit = {}, retransmitOrder = {},
-    nextPublish = now, keepAliveCounter = 0, lifetimeCounter = 0,
+    Id = id,
+    Session = session,
+    Enabled = req.PublishingEnabled ~= false,
+    State = NORMAL,
+    Items = {},
+    ItemCount = 0,
+    Sequence = 1,
+    Retransmit = {},
+    RetransmitOrder = {},
+    NextNotificationOrdinal = 1,
+    KeepAliveCounter = 0,
+    LifetimeCounter = 0,
+    MessageSent = false,
+    MoreNotifications = false,
+    Interval = 1000,
+    KeepAlive = 1,
+    Lifetime = 3,
+    MaxNotifications = 0,
+    Priority = 0
   }
+
   self:revise(req, sub)
-  self.subscriptions[id], session.subscriptions[id] = sub, true
-  session.subscriptionCount = session.subscriptionCount + 1
+  self.Subscriptions[id] = sub
+
+  sub.NextPublish = now + sub.Interval / 1000
+  session.Subscriptions[id] = true
+  session.SubscriptionCount = session.SubscriptionCount + 1
+
   return {
-    SubscriptionId = id, RevisedPublishingInterval = sub.interval,
-    RevisedLifetimeCount = sub.lifetime, RevisedMaxKeepAliveCount = sub.keepAlive,
+    SubscriptionId = id,
+    RevisedPublishingInterval = sub.Interval,
+    RevisedLifetimeCount = sub.Lifetime,
+    RevisedMaxKeepAliveCount = sub.KeepAlive,
   }
 end
 
 function M:get(session, id)
-  local sub = self.subscriptions[id]
-  if not sub or sub.session ~= session then
+  local sub = self.Subscriptions[id]
+  if not sub or sub.Session ~= session then
     error(status.BadSubscriptionIdInvalid)
   end
   return sub
@@ -186,71 +295,106 @@ end
 
 function M:modifySubscription(session, req)
   local sub = self:get(session, req.SubscriptionId)
+  sub.LifetimeCounter = 0
+  local previousPriority = sub.Priority
   self:revise(req, sub)
-  sub.nextPublish = compat.timestamp() + sub.interval / 1000
-  return {RevisedPublishingInterval = sub.interval,
-    RevisedLifetimeCount = sub.lifetime, RevisedMaxKeepAliveCount = sub.keepAlive}
+  if sub.Priority ~= previousPriority then
+    session.PublishRound = nil
+  end
+  sub.NextPublish = compat.timestamp() + sub.Interval / 1000
+  return {RevisedPublishingInterval = sub.Interval,
+    RevisedLifetimeCount = sub.Lifetime, RevisedMaxKeepAliveCount = sub.KeepAlive}
 end
 
 function M:unwatch(item)
-  local watch = self.watched[item.nodeId]
+  if item.Kind == "event" then
+    local items = self.EventItems[item.Node.NodeId]
+    if items then
+      items[item] = nil
+      if next(items) == nil then
+        self.EventItems[item.Node.NodeId] = nil
+      end
+    end
+    return
+  end
+  local watch = self.Watched[item.Node.NodeId]
   if not watch then
     return
   end
-  watch.items[item] = nil
-  if next(watch.items) == nil then
-    self.services:removeWriteHook(item.nodeId, watch.hook)
-    self.watched[item.nodeId] = nil
+  watch.Items[item] = nil
+  if next(watch.Items) == nil then
+    self.Services:removeWriteHook(item.Node.NodeId, watch.Hook)
+    self.Watched[item.Node.NodeId] = nil
   end
 end
 
-function M:deleteSubscription(sub, code)
-  self.subscriptions[sub.id] = nil
-  sub.session.subscriptions[sub.id] = nil
-  sub.session.subscriptionCount = math.max(0, sub.session.subscriptionCount - 1)
-  for _, item in pairs(sub.items) do
+function M:deleteSubscription(sub, code, now)
+  local session = sub.Session
+  if code then
+    session.StatusChanges[#session.StatusChanges + 1] = {
+      SubscriptionId = sub.Id,
+      NotificationMessage = {
+        SequenceNumber = nextSequence(sub),
+        PublishTime = now or compat.timestamp(),
+        NotificationData = {{
+          TypeId = "i=818",
+          Body = {Status = code, DiagnosticInfo = {}},
+        }},
+      },
+    }
+  end
+
+  self.Subscriptions[sub.Id] = nil
+  session.Subscriptions[sub.Id] = nil
+  if session.PublishRound then
+    session.PublishRound[sub.Id] = nil
+  end
+  session.SubscriptionCount = math.max(0, session.SubscriptionCount - 1)
+  for _, item in pairs(sub.Items) do
     self:unwatch(item)
   end
-  if code and sub.session.publishRequests[1] then
-    local p = table.remove(sub.session.publishRequests, 1)
-    p.respond(nil, code)
-  end
+  if code then deliverStatusChange(session) end
 end
 
 function M:deleteSubscriptions(session, ids)
   local result = {}
+  local deleted = false
   for i, id in ipairs(ids or {}) do
-    local sub = self.subscriptions[id]
-    if sub and sub.session == session then
+    local sub = self.Subscriptions[id]
+    if sub and sub.Session == session then
       self:deleteSubscription(sub)
+      deleted = true
       result[i] = Good
     else
       result[i] = status.BadSubscriptionIdInvalid
     end
+  end
+  if deleted and session.SubscriptionCount == 0 then
+    failPublishRequests(session, status.BadNoSubscription)
   end
   return {Results = result}
 end
 
 function M:deleteSession(session)
   local list = {}
-  for id in pairs(session.subscriptions) do
+  for id in pairs(session.Subscriptions) do
     list[#list + 1] = id
   end
   for _, id in ipairs(list) do
-    self:deleteSubscription(self.subscriptions[id])
+    self:deleteSubscription(self.Subscriptions[id])
   end
-  for _, p in ipairs(session.publishRequests) do
-    p.respond(nil, status.BadSessionClosed)
-  end
-  session.publishRequests = {}
+  failPublishRequests(session, status.BadSessionClosed)
+  session.StatusChanges = {}
 end
 
 function M:setPublishingMode(session, req)
   local result = {}
   for i, id in ipairs(req.SubscriptionIds or {}) do
-    local sub = self.subscriptions[id]
-    if sub and sub.session == session then
-      sub.enabled = req.PublishingEnabled
+    local sub = self.Subscriptions[id]
+    if sub and sub.Session == session then
+      sub.Enabled = req.PublishingEnabled
+      sub.LifetimeCounter = 0
+      sub.MoreNotifications = false
       result[i] = Good
     else
       result[i] = status.BadSubscriptionIdInvalid
@@ -259,14 +403,19 @@ function M:setPublishingMode(session, req)
   return {Results = result}
 end
 
-function M.filter(params)
+function M.dataChangeFilter(params)
   local f = params.Filter
+  if not tools.extensionObjectValid(f) then
+    return nil, status.BadMonitoredItemFilterInvalid
+  end
   if not f.Body then
     return Trigger.StatusValue, nil
   end
-  -- DataChangeFilter encoding id is i=724 (some internal callers use i=722).
-  if f.TypeId ~= "i=724" and f.TypeId ~= "i=722" then
+  if f.TypeId ~= "i=722" then
     return nil, status.BadMonitoredItemFilterUnsupported
+  end
+  if type(f.Body) ~= "table" then
+    return nil, status.BadMonitoredItemFilterInvalid
   end
   local b = f.Body
   if b.DeadbandType == Deadband.Percent then
@@ -280,61 +429,133 @@ function M.filter(params)
 end
 
 function M.queue(item, value)
-  value = timestamps(value, item.timestamps)
+  value = tools.copy(value)
   value.StatusCode = value.StatusCode or Good
   if not changed(item, value) then
     return
   end
-  item.last = tools.copy(value)
-  local q = item.queue
-  if #q >= item.queueSize then
-    if item.discardOldest then
+  item.Last = value
+  value = timestamps(value, item.Timestamps)
+  local q = item.Queue
+  if #q >= item.QueueSize then
+    if item.QueueSize == 1 then
       table.remove(q, 1)
-      value.StatusCode = value.StatusCode | InfoTypeDataValue | Overflow
+    elseif item.DiscardOldest then
+      table.remove(q, 1)
+      q[1].StatusCode = q[1].StatusCode | InfoTypeDataValue | Overflow
     else
-      q[#q].StatusCode = (q[#q].StatusCode or Good) | InfoTypeDataValue | Overflow
-      return
+      table.remove(q)
+      value.StatusCode = value.StatusCode | InfoTypeDataValue | Overflow
     end
   end
-  q[#q + 1] = value
+  enqueue(item, value)
 end
 
-function M:sample(item)
-  local ok, value = pcall(self.services.readValue, self.services, item.node)
-  if not ok then
-    value = {StatusCode = type(value) == "number" and value or status.BadInternalError}
-  end
-  M.queue(item, value)
+function M:sample(item, now)
+  now = now or compat.timestamp()
+  local response = self.Services:read({NodesToRead = {item.Node}})
+  M.queue(item, response.Results[1])
+  item.Pending = nil
+  item.NextSample = now + item.SamplingInterval / 1000
 end
 
-function M:onWrite(nodeId, attributeId, value)
-  local watch = self.watched[nodeId]
+function M:onWrite(nodeId, attributeId)
+  local watch = self.Watched[nodeId]
   local now = compat.timestamp()
-  for item in pairs(watch.items) do
-    if item.mode ~= Mode.Disabled and item.attributeId == attributeId then
-      if item.sampling <= 0 or now >= item.nextSample then
-        M.queue(item, value)
-        item.nextSample = now + item.sampling / 1000
+  for _, item in ipairs(sortedItems(watch.Items)) do
+    if item.Mode ~= Mode.Disabled and item.Node.AttributeId == attributeId then
+      if item.SamplingInterval <= 0 or now >= item.NextSample then
+        self:sample(item, now)
       else
-        item.pending = tools.copy(value)
+        item.Pending = true
       end
     end
   end
 end
 
 function M:addWatch(item)
-  local watch = self.watched[item.nodeId]
+  local watch = self.Watched[item.Node.NodeId]
   if not watch then
-    watch = {items = {}}
-    watch.hook = self.services:addWriteHook(item.nodeId,
-      function(nodeId, attributeId, value) self:onWrite(nodeId, attributeId, value) end)
-    self.watched[item.nodeId] = watch
+    watch = {Items = {}}
+    watch.Hook = self.Services:addWriteHook(item.Node.NodeId,
+      function(nodeId, attributeId) self:onWrite(nodeId, attributeId) end)
+    self.Watched[item.Node.NodeId] = watch
   end
-  watch.items[item] = true
+  watch.Items[item] = true
 end
 
 local function validMode(mode)
   return mode == Mode.Disabled or mode == Mode.Sampling or mode == Mode.Reporting
+end
+
+-- Revise sampling while respecting the Variable's own minimum interval.
+local function reviseSamplingInterval(manager, sub, node, requested)
+  if node.AttributeId == Attr.EventNotifier then
+    return 0
+  end
+  if requested < 0 then
+    requested = sub.Interval
+  end
+  local target = manager.Services.nodeset[node.NodeId]
+  local minimum = target and target.Attrs.MinimumSamplingInterval or 0
+  requested = math.max(requested, minimum)
+  if requested > 0 then
+    requested = math.max(requested, manager.MinSamplingInterval)
+  end
+  return requested
+end
+
+-- Revise a requested queue size, including Event-specific sentinel values.
+local function reviseQueueSize(manager, kind, requested)
+  requested = math.floor(requested)
+  if kind == "event" then
+    if requested == 0 then return manager.DefaultEventQueueSize end
+    if requested == 0xFFFFFFFF then return manager.MaxQueueSize end
+  end
+  return clamp(requested, 1, manager.MaxQueueSize)
+end
+
+-- Count queued notifications without counting an Event overflow marker.
+local function notificationCount(item)
+  return #item.Queue - (item.OverflowQueued and 1 or 0)
+end
+
+-- Find the overflow control Event in an Event MonitoredItem queue.
+local function overflowIndex(item)
+  if not item.OverflowQueued then
+    return
+  end
+  for index, value in ipairs(item.Queue) do
+    if value.QueueOverflow then
+      return index
+    end
+  end
+end
+
+-- Move an existing overflow control Event to the position for a discard policy.
+local function positionOverflow(item, discardOldest)
+  local index = overflowIndex(item)
+  if not index then return end
+  local overflow = table.remove(item.Queue, index)
+  if discardOldest then
+    table.insert(item.Queue, 1, overflow)
+  else
+    item.Queue[#item.Queue + 1] = overflow
+  end
+end
+
+-- Trim a notification queue while preserving any Event overflow marker.
+local function trimQueue(item, size, discardOldest)
+  positionOverflow(item, discardOldest)
+  while notificationCount(item) > size do
+    local index
+    if discardOldest then
+      index = item.OverflowQueued and 2 or 1
+    else
+      index = item.OverflowQueued and #item.Queue - 1 or #item.Queue
+    end
+    table.remove(item.Queue, index)
+  end
 end
 
 function M:createMonitoredItem(sub, req, timestampsToReturn)
@@ -343,11 +564,8 @@ function M:createMonitoredItem(sub, req, timestampsToReturn)
   if not validMode(req.MonitoringMode) then
     return createResult(status.BadMonitoringModeInvalid)
   end
-  if not self.services.nodeset[node.NodeId] then
+  if not self.Services.nodeset[node.NodeId] then
     return createResult(status.BadNodeIdUnknown)
-  end
-  if node.AttributeId ~= Attr.Value then
-    return createResult(status.BadAttributeIdInvalid)
   end
   if node.IndexRange and node.IndexRange ~= "" then
     return createResult(status.BadIndexRangeInvalid)
@@ -355,35 +573,61 @@ function M:createMonitoredItem(sub, req, timestampsToReturn)
   if node.DataEncoding and node.DataEncoding.Name and node.DataEncoding.Name ~= "" then
     return createResult(status.BadDataEncodingUnsupported)
   end
-  local trigger, deadband = M.filter(params)
-  if not trigger then
-    return createResult(deadband)
+  local kind, trigger, deadband, compiledFilter, revisedFilter
+  if node.AttributeId == Attr.Value then
+    kind = "data"
+    trigger, deadband = M.dataChangeFilter(params)
+    if not trigger then return createResult(deadband) end
+  elseif node.AttributeId == Attr.EventNotifier then
+    local target = self.Services.nodeset[node.NodeId]
+    local cls = target.Attrs.NodeClass
+    if cls ~= const.NodeClass.Object and cls ~= const.NodeClass.View then
+      return createResult(status.BadNodeClassInvalid)
+    end
+    if ((target.Attrs[Attr.EventNotifier] or 0) & 1) == 0 then
+      return createResult(status.BadFilterNotAllowed)
+    end
+    if cls == const.NodeClass.View then
+      return createResult(status.BadNotSupported)
+    end
+    kind = "event"
+    compiledFilter, revisedFilter, trigger =
+      eventFilter.compile(self.Services, params.Filter)
+    if not compiledFilter then return createResult(trigger, revisedFilter) end
+  else
+    return createResult(status.BadAttributeIdInvalid)
   end
-  local id = self.nextMonitoredItemId
-  self.nextMonitoredItemId = id + 1
-  local sampling = params.SamplingInterval
-  if sampling < 0 then
-    sampling = sub.interval
-  end
-  if sampling > 0 then
-    sampling = math.max(sampling, self.minSamplingInterval)
-  end
-  local queueSize = clamp(math.floor(params.QueueSize), 1, self.maxQueueSize)
+  local id = self.NextMonitoredItemId
+  self.NextMonitoredItemId = id + 1
+  local sampling = reviseSamplingInterval(self, sub, node, params.SamplingInterval)
+  local queueSize = reviseQueueSize(self, kind, params.QueueSize)
   local item = {
-    id = id, node = node, nodeId = node.NodeId, attributeId = node.AttributeId,
-    clientHandle = params.ClientHandle, mode = req.MonitoringMode,
-    sampling = sampling, queueSize = queueSize, discardOldest = params.DiscardOldest,
-    queue = {}, nextSample = compat.timestamp(), timestamps = timestampsToReturn,
-    trigger = trigger, deadband = deadband,
+    Id = id, Kind = kind, Sub = sub, Node = node,
+    ClientHandle = params.ClientHandle, Mode = req.MonitoringMode,
+    SamplingInterval = sampling, QueueSize = queueSize, DiscardOldest = params.DiscardOldest,
+    Queue = {}, NextSample = compat.timestamp(), Timestamps = timestampsToReturn,
+    Trigger = trigger, Deadband = deadband, EventFilter = compiledFilter,
   }
-  sub.items[id], sub.itemCount = item, sub.itemCount + 1
-  self:addWatch(item)
-  if item.mode ~= Mode.Disabled then
+  sub.Items[id] = item
+  sub.ItemCount = sub.ItemCount + 1
+
+  if kind == "data" then
+    self:addWatch(item)
+  else
+    local items = self.EventItems[node.NodeId] or {}
+    items[item] = true
+    self.EventItems[node.NodeId] = items
+  end
+  if kind == "data" and item.Mode ~= Mode.Disabled then
     self:sample(item)
   end
-  return {StatusCode = Good, MonitoredItemId = id,
-    RevisedSamplingInterval = sampling, RevisedQueueSize = queueSize,
-    FilterResult = {TypeId = "i=0"}}
+    return {
+      StatusCode = Good,
+      MonitoredItemId = id,
+      RevisedSamplingInterval = sampling,
+      RevisedQueueSize = queueSize,
+      FilterResult = revisedFilter or {TypeId = "i=0"}
+    }
 end
 
 function M:createMonitoredItems(session, req)
@@ -393,13 +637,55 @@ function M:createMonitoredItems(session, req)
   end
   local result = {}
   for i, item in ipairs(req.ItemsToCreate or {}) do
-    if sub.itemCount >= self.maxMonitoredItemsPerSubscription then
+    if sub.ItemCount >= self.MaxMonitoredItemsPerSubscription then
       result[i] = createResult(status.BadTooManyMonitoredItems)
     else
       result[i] = self:createMonitoredItem(sub, item, req.TimestampsToReturn)
     end
   end
   return {Results = result}
+end
+
+function M:modifyMonitoredItem(sub, req, timestampsToReturn)
+  local item = sub.Items[req.MonitoredItemId]
+  local params = req.RequestedParameters
+  if not item then
+    return modifyResult(status.BadMonitoredItemIdInvalid)
+  end
+
+  local trigger, deadband, compiledFilter, revisedFilter
+  local code
+  if item.Kind == "event" then
+    compiledFilter, revisedFilter, code =
+      eventFilter.compile(self.Services, params.Filter)
+  else
+    trigger, deadband = M.dataChangeFilter(params)
+    code = trigger and Good or deadband
+  end
+  if code ~= Good then
+    return modifyResult(code, revisedFilter)
+  end
+
+  local sampling = reviseSamplingInterval(self, sub, item.Node, params.SamplingInterval)
+  local size = reviseQueueSize(self, item.Kind, params.QueueSize)
+
+  trimQueue(item, size, params.DiscardOldest)
+  item.SamplingInterval = sampling
+  item.NextSample = compat.timestamp() + sampling / 1000
+  item.QueueSize = size
+  item.DiscardOldest = params.DiscardOldest
+  item.ClientHandle = params.ClientHandle
+  item.Timestamps = timestampsToReturn
+  item.Trigger = trigger
+  item.Deadband = deadband
+  item.EventFilter = compiledFilter or item.EventFilter
+
+  return {
+    StatusCode = Good,
+    RevisedSamplingInterval = sampling,
+    RevisedQueueSize = size,
+    FilterResult = revisedFilter or {TypeId = "i=0"}
+  }
 end
 
 function M:modifyMonitoredItems(session, req)
@@ -409,35 +695,7 @@ function M:modifyMonitoredItems(session, req)
   end
   local result = {}
   for i, change in ipairs(req.ItemsToModify or {}) do
-    local item = sub.items[change.MonitoredItemId]
-    local params = change.RequestedParameters
-    if not item then
-      result[i] = modifyResult(status.BadMonitoredItemIdInvalid)
-    else
-      local trigger, deadband = M.filter(params)
-      if not trigger then
-        result[i] = modifyResult(deadband)
-      else
-        local sampling = params.SamplingInterval
-        if sampling < 0 then
-          sampling = sub.interval
-        end
-        if sampling > 0 then
-          sampling = math.max(sampling, self.minSamplingInterval)
-        end
-        local size = clamp(math.floor(params.QueueSize), 1, self.maxQueueSize)
-        while #item.queue > size do
-          table.remove(item.queue, item.discardOldest and 1 or #item.queue)
-        end
-        item.sampling, item.queueSize, item.discardOldest =
-          sampling, size, params.DiscardOldest
-        item.clientHandle, item.timestamps =
-          params.ClientHandle, req.TimestampsToReturn
-        item.trigger, item.deadband = trigger, deadband
-        result[i] = {StatusCode = Good, RevisedSamplingInterval = sampling,
-          RevisedQueueSize = size, FilterResult = {TypeId = "i=0"}}
-      end
-    end
+    result[i] = self:modifyMonitoredItem(sub, change, req.TimestampsToReturn)
   end
   return {Results = result}
 end
@@ -449,17 +707,18 @@ function M:setMonitoringMode(session, req)
   end
   local result = {}
   for i, id in ipairs(req.MonitoredItemIds or {}) do
-    local item = sub.items[id]
+    local item = sub.Items[id]
     if not item then
       result[i] = status.BadMonitoredItemIdInvalid
     else
-      local old = item.mode
-      item.mode = req.MonitoringMode
+      local old = item.Mode
+      item.Mode = req.MonitoringMode
       result[i] = Good
-      if item.mode == Mode.Disabled then
-        item.queue, item.pending = {}, nil
-      elseif old == Mode.Disabled then
-        item.last = nil
+      if item.Mode == Mode.Disabled then
+        item.Queue, item.Pending = {}, nil
+        item.OverflowQueued = false
+      elseif old == Mode.Disabled and item.Kind == "data" then
+        item.Last = nil
         self:sample(item)
       end
     end
@@ -471,11 +730,11 @@ function M:deleteMonitoredItems(session, req)
   local sub = self:get(session, req.SubscriptionId)
   local result = {}
   for i, id in ipairs(req.MonitoredItemIds or {}) do
-    local item = sub.items[id]
+    local item = sub.Items[id]
     if item then
       self:unwatch(item)
-      sub.items[id] = nil
-      sub.itemCount = sub.itemCount-1
+      sub.Items[id] = nil
+      sub.ItemCount = sub.ItemCount-1
       result[i] = Good
     else
       result[i] = status.BadMonitoredItemIdInvalid
@@ -484,40 +743,125 @@ function M:deleteMonitoredItems(session, req)
   return {Results = result}
 end
 
+-- Select the oldest reportable queue head in a Subscription.
+local function nextQueuedItem(sub)
+  local selected
+  for _, item in pairs(sub.Items) do
+    local value = item.Mode == Mode.Reporting and item.Queue[1]
+    if value and (not selected or value.QueueOrdinal < selected.Queue[1].QueueOrdinal) then
+      selected = item
+    end
+  end
+  return selected
+end
+
 function M:notification(sub, now)
-  local out, limit = {}, sub.maxNotifications
+  local data, events, count, limit = {}, {}, 0, sub.MaxNotifications
   if limit == 0 then
     limit = math.huge
   end
-  for _, item in pairs(sub.items) do
-    if item.mode == Mode.Reporting then
-      while item.queue[1] and #out < limit do
-        out[#out+1] = {ClientHandle = item.clientHandle, Value = table.remove(item.queue, 1)}
-      end
-    end
-    if #out >= limit then
-      break
+  while count < limit do
+    local item = nextQueuedItem(sub)
+    if not item then break end
+    count = count + 1
+    if item.Kind == "event" then
+      events[#events + 1] = {
+        ClientHandle = item.ClientHandle,
+        EventFields = dequeue(item),
+      }
+    else
+      data[#data + 1] = {
+        ClientHandle = item.ClientHandle,
+        Value = dequeue(item),
+      }
     end
   end
-  if #out == 0 then
+  if count == 0 then
     return
   end
-  local sequence = sub.sequence
-  sub.sequence = sequence == 0xFFFFFFFF and 1 or sequence + 1
-  local message = {SequenceNumber = sequence, PublishTime = now, NotificationData = {{
-    TypeId = "i=811", Body = {MonitoredItems = out, DiagnosticInfos = {}}
-  }}}
-  sub.retransmit[sequence] = tools.copy(message)
-  sub.retransmitOrder[#sub.retransmitOrder+1] = sequence
-  if #sub.retransmitOrder > self.maxRetransmitQueueSize then
-    sub.retransmit[table.remove(sub.retransmitOrder, 1)] = nil
+  local sequence = nextSequence(sub)
+  local notificationData = {}
+  if data[1] then
+    notificationData[#notificationData + 1] = {
+      TypeId = "i=809", Body = {MonitoredItems = data, DiagnosticInfos = {}}}
+  end
+  if events[1] then
+    notificationData[#notificationData + 1] = {
+      TypeId = "i=914", Body = {Events = events}}
+  end
+  local message = {SequenceNumber = sequence, PublishTime = now,
+    NotificationData = notificationData}
+  sub.Retransmit[sequence] = tools.copy(message)
+  sub.RetransmitOrder[#sub.RetransmitOrder+1] = sequence
+  if #sub.RetransmitOrder > self.MaxRetransmitQueueSize then
+    sub.Retransmit[table.remove(sub.RetransmitOrder, 1)] = nil
   end
   return message
 end
 
+-- Add a regular Event while preserving the overflow marker's required position.
+local function enqueueEvent(item, fields)
+  if item.OverflowQueued and not item.DiscardOldest then
+    enqueue(item, fields, #item.Queue)
+  else
+    enqueue(item, fields)
+  end
+end
+
+-- Add the overflow control Event without applying the user's WhereClause.
+local function enqueueOverflow(manager, item)
+  local event = manager.Services.events:queueOverflow()
+  local fields = eventFilter.project(item.EventFilter, event)
+  fields.QueueOverflow = true
+  item.OverflowQueued = true
+  if item.DiscardOldest then
+    enqueue(item, fields, 1)
+  else
+    enqueue(item, fields)
+  end
+end
+
+-- Queue one projected Event and report the first loss with a control Event.
+local function queueEvent(manager, item, fields)
+  if notificationCount(item) >= item.QueueSize then
+    local index
+    if item.DiscardOldest then
+      index = item.OverflowQueued and 2 or 1
+    else
+      index = item.OverflowQueued and #item.Queue - 1 or #item.Queue
+    end
+    table.remove(item.Queue, index)
+    enqueueEvent(item, fields)
+    if not item.OverflowQueued then enqueueOverflow(manager, item) end
+  else
+    enqueueEvent(item, fields)
+  end
+end
+
+function M:queueEvent(notifiers, event, isSubtype)
+  local visited = {}
+  local items = {}
+  for notifierId in pairs(notifiers) do
+    for item in pairs(self.EventItems[notifierId] or {}) do
+      if not visited[item] then
+        visited[item] = true
+        items[#items + 1] = item
+      end
+    end
+  end
+  table.sort(items, function(left, right) return left.Id < right.Id end)
+  for _, item in ipairs(items) do
+    if item.Mode ~= Mode.Disabled and
+        eventFilter.matches(item.EventFilter, event, isSubtype) then
+      local fields = eventFilter.project(item.EventFilter, event)
+      queueEvent(self, item, fields)
+    end
+  end
+end
+
 function M.hasNotifications(sub)
-  for _, item in pairs(sub.items) do
-    if item.mode == Mode.Reporting and item.queue[1] then
+  for _, item in pairs(sub.Items) do
+    if item.Mode == Mode.Reporting and item.Queue[1] then
       return true
     end
   end
@@ -525,54 +869,158 @@ function M.hasNotifications(sub)
 end
 
 function M:respond(sub, publish, now, keepAlive)
-  local message
+  local message, moreNotifications
   if keepAlive then
-    message = {SequenceNumber = sub.sequence, PublishTime = now, NotificationData = {}}
+    message = {SequenceNumber = sub.Sequence, PublishTime = now, NotificationData = {}}
+    moreNotifications = false
   else
     message = self:notification(sub, now)
+    moreNotifications = M.hasNotifications(sub)
   end
-  publish.respond({SubscriptionId = sub.id, AvailableSequenceNumbers = available(sub),
-    MoreNotifications = M.hasNotifications(sub), NotificationMessage = message,
-    Results = publish.results, DiagnosticInfos = {}})
+  sub.KeepAliveCounter = 0
+  sub.MessageSent = true
+  sub.MoreNotifications = moreNotifications
+  sub.State = keepAlive and KEEPALIVE or NORMAL
+  publish.respond({SubscriptionId = sub.Id, AvailableSequenceNumbers = available(sub),
+    MoreNotifications = moreNotifications, NotificationMessage = message,
+    Results = publish.Results, DiagnosticInfos = {}})
 end
 
-function M:publish(session, req, respond, channel)
-  if session.subscriptionCount == 0 then
+local function highestReady(ready, served)
+  local selected
+  for sub in pairs(ready) do
+    if not served[sub.Id] and (not selected or sub.Priority > selected.Priority or
+        (sub.Priority == selected.Priority and sub.Id < selected.Id)) then
+      selected = sub
+    end
+  end
+  return selected
+end
+
+-- A scheduling round gives each ready Subscription one response. Persisting
+-- the round across Publish calls also prevents a continuous notification
+-- backlog from starving another Subscription in the same Session.
+local function selectReady(session, ready)
+  local served = session.PublishRound
+  if not served then
+    served = {}
+    session.PublishRound = served
+  end
+  local selected = highestReady(ready, served)
+  if not selected and next(ready) then
+    served = {}
+    session.PublishRound = served
+    selected = highestReady(ready, served)
+  end
+  return selected
+end
+
+-- A true ready value sends Notifications; false sends one keep-alive.
+local function drainReady(manager, session, now, ready)
+  local delivered = false
+  local responded = {}
+  while session.PublishRequests[1] do
+    local sub = selectReady(session, ready)
+    if not sub then
+      break
+    end
+    local keepAlive = ready[sub] == false
+    session.PublishRound[sub.Id] = true
+    sub.LifetimeCounter = 0
+    manager:respond(sub, table.remove(session.PublishRequests, 1), now, keepAlive)
+    delivered = true
+    responded[sub] = true
+    if keepAlive or not sub.MoreNotifications then
+      ready[sub] = nil
+    end
+  end
+  return delivered, responded
+end
+
+-- A LATE Subscription or one with MoreNotifications consumes a newly queued
+-- Publish request immediately instead of waiting for another publishing cycle.
+local function deliverReady(manager, session, now)
+  local ready = {}
+  for _, sub in pairs(manager.Subscriptions) do
+    if sub.Session == session then
+      local notifications = sub.Enabled and M.hasNotifications(sub)
+      if sub.State == LATE then
+        ready[sub] = notifications
+      elseif sub.MoreNotifications and notifications then
+        ready[sub] = true
+      end
+    end
+  end
+  return drainReady(manager, session, now, ready)
+end
+
+-- Deliver queued notifications to already-outstanding Publish requests. This
+-- is used during graceful shutdown so a final lifecycle Event is not dropped.
+function M:flush(now)
+  now = now or compat.timestamp()
+  local sessions = {}
+  for _, sub in pairs(self.Subscriptions) do
+    if sub.Enabled and M.hasNotifications(sub) and sub.Session.PublishRequests[1] then
+      local session = sub.Session
+      local ready = sessions[session] or {}
+      ready[sub] = true
+      sessions[session] = ready
+    end
+  end
+  for session, ready in pairs(sessions) do
+    drainReady(self, session, now, ready)
+  end
+end
+
+function M:publish(session, req, respond, channelId)
+  local hasStatusChange = session.StatusChanges[1]
+  if session.SubscriptionCount == 0 and not hasStatusChange then
     error(status.BadNoSubscription)
   end
-  if #session.publishRequests >= self.maxPublishRequestsPerSession then
+  if #session.PublishRequests >= self.MaxPublishRequestsPerSession then
     error(status.BadTooManyPublishRequests)
   end
   local results = {}
-  for i, ack in ipairs(req.SubscriptionAcknowledgements or {}) do
-    local sub = self.subscriptions[ack.SubscriptionId]
-    if not sub or sub.session ~= session then
+  for i, ack in ipairs(req.SubscriptionAcknowledgements) do
+    local sub = self.Subscriptions[ack.SubscriptionId]
+    if not sub or sub.Session ~= session then
       results[i] = status.BadSubscriptionIdInvalid
-    elseif not sub.retransmit[ack.SequenceNumber] then
+    elseif not sub.Retransmit[ack.SequenceNumber] then
       results[i] = status.BadSequenceNumberUnknown
     else
-      sub.retransmit[ack.SequenceNumber] = nil
-      for n, v in ipairs(sub.retransmitOrder) do
+      sub.Retransmit[ack.SequenceNumber] = nil
+      for n, v in ipairs(sub.RetransmitOrder) do
         if v == ack.SequenceNumber then
-          table.remove(sub.retransmitOrder, n)
+          table.remove(sub.RetransmitOrder, n)
           break
         end
       end
       results[i] = Good
     end
   end
-  local timeout = (req.RequestHeader and req.RequestHeader.TimeoutHint or 0)/1000
-  session.publishRequests[#session.publishRequests+1] = {respond = respond, results = results, channel = channel,
-    deadline = timeout>0 and compat.timestamp()+timeout or nil}
-  self:tick()
+  local timeout = req.RequestHeader.TimeoutHint / 1000
+  session.PublishRequests[#session.PublishRequests+1] = {
+    respond = respond,
+    Results = results,
+    ChannelId = channelId,
+    Deadline = timeout>0 and compat.timestamp()+timeout or nil
+  }
+  if deliverStatusChange(session) then
+    return
+  end
+  local now = compat.timestamp()
+  if deliverReady(self, session, now) then
+    return
+  end
+  self:tick(now)
 end
 
-function M:cancelChannel(channel)
-  for _, sub in pairs(self.subscriptions) do
-    local q = sub.session.publishRequests
+function M:cancelChannel(channelId)
+  for _, sub in pairs(self.Subscriptions) do
+    local q = sub.Session.PublishRequests
     local i = 1
     while q[i] do
-      if q[i].channel == channel then
+      if q[i].ChannelId == channelId then
         table.remove(q, i)
       else
         i = i+1
@@ -583,7 +1031,8 @@ end
 
 function M:republish(session, req)
   local sub = self:get(session, req.SubscriptionId)
-  local msg = sub.retransmit[req.RetransmitSequenceNumber]
+  sub.LifetimeCounter = 0
+  local msg = sub.Retransmit[req.RetransmitSequenceNumber]
   if not msg then
     error(status.BadMessageNotAvailable)
   end
@@ -592,29 +1041,28 @@ end
 
 function M:tick(now)
   now = now or compat.timestamp()
-  for _, sub in pairs(self.subscriptions) do
-    for _, item in pairs(sub.items) do
-      if item.mode ~= Mode.Disabled and now >= item.nextSample then
-        if item.pending then
-          M.queue(item, item.pending)
-          item.pending = nil
-        elseif self.services.nodeset[item.nodeId].Attrs.NodeCallback then
-          self:sample(item)
+  for _, sub in pairs(self.Subscriptions) do
+    for _, item in ipairs(sortedItems(sub.Items)) do
+      if item.Kind == "data" and item.Mode ~= Mode.Disabled and
+          now >= item.NextSample then
+        if item.Pending or self.Services.nodeset[item.Node.NodeId].Attrs.NodeCallback then
+          self:sample(item, now)
+        else
+          item.NextSample = now+item.SamplingInterval/1000
         end
-        item.nextSample = now+item.sampling/1000
       end
     end
   end
   -- Expire timed-out Publish requests before assigning publishing cycles.
   local sessions = {}
-  for _, sub in pairs(self.subscriptions) do
-    sessions[sub.session] = true
+  for _, sub in pairs(self.Subscriptions) do
+    sessions[sub.Session] = true
   end
   for session in pairs(sessions) do
-    local q = session.publishRequests
+    local q = session.PublishRequests
     local i = 1
     while q[i] do
-      if q[i].deadline and now>=q[i].deadline then
+      if q[i].Deadline and now>=q[i].Deadline then
         local p = table.remove(q, i)
         p.respond(nil, status.BadTimeout)
       else
@@ -623,30 +1071,57 @@ function M:tick(now)
     end
   end
   local expired = {}
-  for _, sub in pairs(self.subscriptions) do
-    if now >= sub.nextPublish then
-      sub.nextPublish = now+sub.interval/1000
-      local q = sub.session.publishRequests
+  local readyBySession = {}
+  for _, sub in pairs(self.Subscriptions) do
+    if now >= sub.NextPublish then
+      sub.NextPublish = now+sub.Interval/1000
+      local q = sub.Session.PublishRequests
       if q[1] then
-        sub.lifetimeCounter = 0
-        if sub.enabled and M.hasNotifications(sub) then
-          sub.keepAliveCounter = 0; self:respond(sub, table.remove(q, 1), now, false)
+        sub.LifetimeCounter = 0
+        local ready
+        if sub.Enabled and M.hasNotifications(sub) then
+          ready = true
+        elseif sub.State == LATE or not sub.MessageSent then
+          ready = false
         else
-          sub.keepAliveCounter = sub.keepAliveCounter+1
-          if sub.keepAliveCounter>=sub.keepAlive then
-            sub.keepAliveCounter = 0; self:respond(sub, table.remove(q, 1), now, true)
+          sub.KeepAliveCounter = sub.KeepAliveCounter+1
+          if sub.KeepAliveCounter>=sub.KeepAlive then
+            ready = false
+          else
+            sub.State = KEEPALIVE
           end
         end
+        if ready ~= nil then
+          local candidates = readyBySession[sub.Session] or {}
+          candidates[sub] = ready
+          readyBySession[sub.Session] = candidates
+        end
       else
-        sub.lifetimeCounter = sub.lifetimeCounter+1
-        if sub.lifetimeCounter>=sub.lifetime then
+        sub.LifetimeCounter = sub.LifetimeCounter+1
+        if sub.State ~= LATE then
+          if not sub.MessageSent or (sub.Enabled and M.hasNotifications(sub)) then
+            sub.State = LATE
+          else
+            sub.KeepAliveCounter = sub.KeepAliveCounter+1
+            sub.State = sub.KeepAliveCounter>=sub.KeepAlive and LATE or KEEPALIVE
+          end
+        end
+        if sub.LifetimeCounter>=sub.Lifetime then
           expired[#expired+1] = sub
         end
       end
     end
   end
+  for session, ready in pairs(readyBySession) do
+    local _, responded = drainReady(self, session, now, ready)
+    for sub in pairs(ready) do
+      if not responded[sub] then
+        sub.State = LATE
+      end
+    end
+  end
   for _, sub in ipairs(expired) do
-    self:deleteSubscription(sub, status.BadTimeout)
+    self:deleteSubscription(sub, status.BadTimeout, now)
   end
 end
 

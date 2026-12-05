@@ -1,90 +1,16 @@
-local StatusCode = require "opcua.status_codes"
+local StatusCode = require("opcua.status_codes")
 local nodeId = require("opcua.node_id")
 local tools = require("opcua.tools")
 local const = require("opcua.const")
 local compat = require("opcua.compat")
 local VariantType = const.VariantType
 
-local abs = math.abs
 local modf = math.modf
-local huge = math.huge
 local floor = math.floor
-local log = math.log
-local ldexp = math.ldexp or function(x,e)
-  return x * (2 ^ e)
-end
-
-local log2 = log(2)
-local frexp = math.frexp or function(x)
-	if x == 0 then return 0, 0 end
-	local e = floor(log(abs(x)) / log2 + 1)
-	return x / 2 ^ e, e
-end
+local tointeger = math.tointeger
+local pack = string.pack
 
 local BadEncodingError = StatusCode.BadEncodingError
-
-local function packFloat(n) -- IEEE754
-  local sign = 0
-  if n < 0.0 then
-    sign = 0x80
-    n = -n
-  end
-  local mant, expo = frexp(n)
-  if mant ~= mant then
-    return 0x7F << 24 | 0x80 << 16 | 0x00 | 0x00 -- nan
-  elseif mant == huge or expo > 0x80 then
-    if sign == 0 then
-      return 0x7F << 24 | 0x80 << 16 | 0x00 | 0x00 -- inf
-    else
-      return 0xFF << 24 | 0x80 << 16 | 0x00 | 0x00 -- -inf
-    end
-  elseif (mant == 0.0 and expo == 0) or expo < -0x7E then
-    return sign << 24| 0x00 | 0x00 | 0x00 -- zero
-  else
-    expo = expo + 0x7E
-    mant = floor((mant * 2.0 - 1.0) * ldexp(0.5, 24))
-    return (sign + floor(expo / 0x2)) << 24 |
-           ((expo % 0x2) * 0x80 + floor(mant / 0x10000)) << 16 |
-           (floor(mant / 0x100) % 0x100) << 8 |
-           (mant % 0x100)
-  end
-end
-
-
-local function packDouble(n)
-    local sign = 0
-    if n < 0.0 then
-        sign = 0x80
-        n = -n
-    end
-    local mant, expo = frexp(n)
-    if mant ~= mant then
-        return {0xFF << 24 | 0xF8 << 16 | 0x00 | 0x00 , 0x00 | 0x00 | 0x00 | 0x00} -- nan
-    elseif mant == huge or expo > 0x400 then
-        if sign == 0 then
-          return {0x7F << 24 | 0xF0 << 16 | 0x00 | 0x00, 0x00 | 0x00 | 0x00 | 0x00} -- inf
-        else
-          return {0xFF << 24 | 0xF0 << 16 | 0x00 | 0x00, 0x00 | 0x00 | 0x00 | 0x00} -- -inf
-        end
-    elseif (mant == 0.0 and expo == 0) or expo < -0x3FE then
-        return {sign << 24 | 0x00 | 0x00 | 0x00 , 0x00 | 0x00 | 0x00 | 0x00 }-- zero
-    else
-        expo = expo + 0x3FE
-        mant = floor((mant * 2.0 - 1.0) * ldexp(0.5, 53))
-        return {
-
-               ((sign + floor(expo / 0x10)) << 24) |
-               (((expo % 0x10) * 0x10 + floor(mant / 0x1000000000000)) << 16) |
-               ((floor(mant / 0x10000000000) % 0x100) << 8) |
-               ((floor(mant / 0x100000000) % 0x100)),
-
-               ((floor(mant / 0x1000000) % 0x100) << 24) |
-               ((floor(mant / 0x10000) % 0x100) << 16) |
-               ((floor(mant / 0x100) % 0x100) << 8) |
-               (mant % 0x100)
-              }
-    end
-end
 
 local enc={}
 enc.__index=enc
@@ -124,97 +50,91 @@ function enc:bit(num, size)
 end
 
 function enc:int8(val)
-  if self.bits_count ~= 0 then
-      error(BadEncodingError)
-  end
-
-  if type(val) ~= "number" or val < -128 or val > 127  then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < -128 or val > 127 then
     error(BadEncodingError)
   end
 
-  self.data:pushBack(val & 0xFF)
+  self.data:pushBack(pack("<i1", val))
 end
 
 function enc:uint8(val)
-  if self.bits_count ~= 0 then
-      error(BadEncodingError)
-  end
-  if type(val) ~= "number" or val < 0 or val > 255 then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < 0 or val > 255 then
     error(BadEncodingError)
   end
 
-  self.data:pushBack(val & 0xFF)
+  self.data:pushBack(pack("<I1", val))
 end
 
-
 function enc:int16(val)
-  if type(val) ~= "number" or val < -32768 or val > 32767 then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < -32768 or val > 32767 then
     error(BadEncodingError)
   end
 
-  self:uint8(val & 0xFF) -- Low Byte
-  self:uint8((val >> 8) & 0xFF) -- hi Byte Byte
+  self.data:pushBack(pack("<i2", val))
 end
 
 function enc:uint16(val)
-  if type(val) ~= "number" or val < 0 or val > 65535 then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < 0 or val > 65535 then
     error(BadEncodingError)
   end
-  self:uint8(val & 0xFF) -- Low Byte
-  self:uint8((val >> 8) & 0xFF) -- High Byte
+
+  self.data:pushBack(pack("<I2", val))
 end
 
 function enc:int32(val)
-  if type(val) ~= "number" or val < -2147483648 or val > 2147483647 then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < -2147483648 or val > 2147483647 then
     error(BadEncodingError)
   end
 
-  self:uint16(val & 0xFFFF) -- Low Word
-  self:uint16((val >> 16) & 0xFFFF) -- High Word
+  self.data:pushBack(pack("<i4", val))
 end
 
 function enc:uint32(val)
-  if type(val) ~= "number" or val < 0 or val > 4294967295 then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < 0 or val > 4294967295 then
     error(BadEncodingError)
   end
-  self:uint16(val & 0xFFFF) -- Low Word
-  self:uint16((val >> 16) & 0xFFFF) -- High Word
+
+  self.data:pushBack(pack("<I4", val))
 end
 
 function enc:int64(val)
-  if type(val) ~= "number" or val < math.mininteger or val > math.maxinteger then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < math.mininteger or val > math.maxinteger then
     error(BadEncodingError)
   end
-  self:uint32(val & 0xFFFFFFFF) -- Low DWord
-  self:uint32((val >> 32) & 0xFFFFFFFF) -- High DWord
+
+  self.data:pushBack(pack("<i8", val))
 end
 
 function enc:uint64(val)
-  if type(val) ~= "number" or val < 0 or val > math.maxinteger then
+  if self.bits_count ~= 0 or type(val) ~= "number" or val % 1 ~= 0 or not tointeger(val) or
+      val < 0 or val > math.maxinteger then
     error(BadEncodingError)
   end
 
-  self:uint32(val & 0xFFFFFFFF) -- Low DWord
-  self:uint32((val >> 32) & 0xFFFFFFFF) -- High DWord
+  self.data:pushBack(pack("<I8", val))
 end
 
 function enc:float(val)
-  if type(val) ~= "number" then
+  if self.bits_count ~= 0 or type(val) ~= "number" then
     error(BadEncodingError)
   end
-  local hex = packFloat(val)
-  self:uint32(hex)
+
+  self.data:pushBack(pack("<f", val))
 end
 
 function enc:double(val)
-  if type(val) ~= "number" then
+  if self.bits_count ~= 0 or type(val) ~= "number" then
     error(BadEncodingError)
   end
-  local hex = packDouble(val)
-  local low = hex[2]
-  local hi = hex[1]
-  self:uint32(low)
-  self:uint32(hi)
+
+  self.data:pushBack(pack("<d", val))
 end
 
 function enc:boolean(v)
@@ -401,7 +321,7 @@ end
 enc.expandedNodeId = enc.nodeId
 
 function enc:variant(v, model)
-  local data
+  local data = v.Value
   local encFunc
   local vt = v.Type
 
@@ -409,79 +329,54 @@ function enc:variant(v, model)
     self:byte(0)
     return
   elseif vt == VariantType.Boolean then
-    data = v.Value
     encFunc = self.boolean
   elseif vt == VariantType.SByte then
-    data = v.Value
     encFunc = self.sbyte
   elseif vt == VariantType.Byte then
-    data = v.Value
     encFunc = self.byte
   elseif vt == VariantType.Int16 then
-    data = v.Value
     encFunc = self.int16
   elseif vt == VariantType.UInt16 then
-    data = v.Value
     encFunc = self.uint16
   elseif vt == VariantType.Int32 then
-    data = v.Value
     encFunc = self.int32
   elseif vt == VariantType.UInt32 then
-    data = v.Value
     encFunc = self.uint32
   elseif vt == VariantType.Int64 then
-    data = v.Value
     encFunc = self.int64
   elseif vt == VariantType.UInt64 then
-    data = v.Value
     encFunc = self.uint64
   elseif vt == VariantType.Float then
-    data = v.Value
     encFunc = self.float
   elseif vt == VariantType.Double then
-    data = v.Value
     encFunc = self.double
   elseif vt == VariantType.String then
-    data = v.Value
     encFunc = self.string
   elseif vt == VariantType.DateTime then
-    data = v.Value
     encFunc = self.dateTime
   elseif vt == VariantType.Guid then
-    data = v.Value
     encFunc = self.guid
   elseif vt == VariantType.ByteString then
-    data = v.Value
     encFunc = self.byteString
   elseif vt == VariantType.XmlElement then
-    data = v.Value
     encFunc = self.xmlElement
   elseif vt == VariantType.NodeId then
-    data = v.Value
     encFunc = self.nodeId
   elseif vt == VariantType.ExpandedNodeId then
-    data = v.Value
     encFunc = self.expandedNodeId
   elseif vt == VariantType.StatusCode then
-    data = v.Value
     encFunc = self.statusCode
   elseif vt == VariantType.QualifiedName then
-    data = v.Value
     encFunc = self.qualifiedName
   elseif vt == VariantType.LocalizedText then
-    data = v.Value
     encFunc = self.localizedText
   elseif vt == VariantType.ExtensionObject then
-    data = v.Value
     encFunc = self.extensionObject
   elseif vt == VariantType.DataValue then
-    data = v.Value
     encFunc = self.dataValue
   elseif vt == VariantType.Variant then
-    data = v.Value
     encFunc = self.variant
   elseif vt == VariantType.DiagnosticInfo then
-    data = v.Value
     encFunc = self.diagnosticInfo
   else
     for _,_ in pairs(v) do
@@ -546,6 +441,9 @@ local function newSizeQ()
 end
 
 function enc:extensionObject(v, encoder)
+  if not tools.extensionObjectValid(v) then
+    error(BadEncodingError)
+  end
   local typeId = v.TypeId
   local body = v.Body
   local extObject, encF

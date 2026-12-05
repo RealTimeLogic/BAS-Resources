@@ -5,6 +5,7 @@ local fmt = string.format
 local nodeId = require("opcua.node_id")
 local c = require("opcua.const")
 local crypto = require("opcua.crypto")
+local status = require("opcua.status_codes")
 local VariantType = c.VariantType
 local ValueRank = c.ValueRank
 local ObjectAttributesMask = c.ObjectAttributesMask
@@ -23,6 +24,15 @@ function T.makeString(arr)
     tins(data, b)
   end
   return tconcat(data)
+end
+
+-- Format a ByteString as an uppercase hexadecimal String.
+function T.byteStringToString(value)
+  value = type(value) == "table" and T.makeString(value) or value
+  if type(value) ~= "string" then return end
+  return (value:gsub(".", function(char)
+    return fmt("%02X", string.byte(char))
+  end))
 end
 
 function T.index(v, idx)
@@ -129,6 +139,56 @@ function T.browseNameValid(browseName)
     type(browseName.Name) == 'string'
 end
 
+-- Parse "2:Machine/2:State"; unqualified names use namespace 0.
+function T.parseBrowsePath(value)
+  if type(value) ~= "string" then
+    error(status.BadBrowseNameInvalid)
+  end
+
+  local path = {}
+  local offset = 1
+  while true do
+    local separator = value:find("/", offset, true)
+    local element = separator and value:sub(offset, separator - 1) or value:sub(offset)
+    local ns, name = element:match("^(%d+):(.*)$")
+    if not name then
+      ns, name = 0, element
+    end
+    local qualifiedName = {ns = tonumber(ns), Name = name}
+    if not T.qualifiedNameValid(qualifiedName) then
+      error(status.BadBrowseNameInvalid)
+    end
+    path[#path + 1] = qualifiedName
+    if not separator then
+      return path
+    end
+    offset = separator + 1
+  end
+end
+
+function T.composeBrowsePath(path)
+  if type(path) == "string" then
+    return path
+  elseif type(path) ~= "table" then
+    error(status.BadBrowseNameInvalid)
+  end
+
+  local length = #path
+  local count = 0
+  local keys = {}
+  for index, name in pairs(path) do
+    if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > length or not T.qualifiedNameValid(name) then
+      error(status.BadBrowseNameInvalid)
+    end
+    count = count + 1
+    keys[index] = tostring(name.ns or 0)..":"..name.Name
+  end
+  if count ~= length then
+    error(status.BadBrowseNameInvalid)
+  end
+  return table.concat(keys, "/")
+end
+
 function T.nodeClassValid(cls)
   return type(cls) == 'number' and
   (cls == 1 or cls == 2 or cls == 4 or cls == 8 or cls == 16 or cls == 32)
@@ -194,6 +254,13 @@ end
 
 function T.qualifiedNameValid(v)
   return type(v) == 'table' and (v.ns == nil or T.uint16Valid(v.ns)) and type(v.Name) == 'string' and v.Name ~= ""
+end
+
+function T.qualifiedNameMatches(name, target)
+  if type(target) == "string" then
+    return name ~= nil and name.Name == target
+  end
+  return name ~= nil and target ~= nil and name.Name == target.Name and (name.ns or 0) == (target.ns or 0)
 end
 
 function T.byteStringValid(v)
@@ -265,6 +332,17 @@ local function variantDataValid(data, f, sz)
   else
     return f(data)
   end
+end
+
+local function variantConstructor(valueType)
+  return function(value, isArray)
+    return {Type = valueType, Value = value, IsArray = isArray}
+  end
+end
+
+T.variant = {}
+for name, valueType in pairs(VariantType) do
+  T.variant[name:lower()] = variantConstructor(valueType)
 end
 
 function T.variantValid(val)
@@ -456,8 +534,14 @@ function T.dataValueValid(v)
 end
 
 
-function T.extensionObjectValid(v)
-  return type(v) == 'table' and T.nodeIdValid(v.TypeId) and (v.Body == nil or T.byteStringValid(v.Body))
+function T.extensionObjectValid(v, expectedTypeId)
+  if type(v) ~= 'table' or not T.nodeIdValid(v.TypeId) or
+      expectedTypeId ~= nil and v.TypeId ~= expectedTypeId then
+    return false
+  end
+
+  local bodyType = type(v.Body)
+  return v.Body == nil or bodyType == 'string' or bodyType == 'table'
 end
 
 function T.valueRankValid(v)
@@ -576,6 +660,27 @@ function T.printTable(name, v, f, idents)
   end
 end
 
+-- Compare scalar or structured Lua values recursively by content.
+function T.deepEqual(a, b)
+  if type(a) ~= type(b) then
+    return false
+  end
+  if type(a) ~= "table" then
+    return a == b
+  end
+  for k, v in pairs(a) do
+    if not T.deepEqual(v, b[k]) then
+      return false
+    end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then
+      return false
+    end
+  end
+  return true
+end
+
 function T.copy(src)
   local result
   if type(src) == 'table' then
@@ -668,14 +773,14 @@ T.newFolderParams = function(parentNodeId, name, newNodeId)
   checkCommonAttributes(parentNodeId, browseName, displayName, newNodeId)
 
   local params = {
-    RequestedNewNodeId = newNodeId,
+    RequestedNewNodeId = newNodeId or "i=0",
     ParentNodeId = parentNodeId,
     ReferenceTypeId = "i=35", --Organizes,
     BrowseName = browseName,
     NodeClass = 1, -- ua.NodeClass.Object,
     TypeDefinition = "i=61", -- ids.FolderType,
     NodeAttributes = {
-      TypeId = "i=354",
+      TypeId = "i=352",
       Body = {
         SpecifiedAttributes = ObjectAttributesMask,
         DisplayName = displayName,
@@ -726,7 +831,7 @@ T.newVariableParams = function(parentNodeId, name, val, newNodeId)
   local params = {
     ParentNodeId = parentNodeId,
     ReferenceTypeId = "i=35", --Organizes,
-    RequestedNewNodeId = newNodeId,
+    RequestedNewNodeId = newNodeId or "i=0",
     BrowseName = browseName,
     NodeClass = 2, --ua.NodeClass.Variable,
     TypeDefinition = "i=63", -- ids.BaseDataVariableType,
@@ -767,6 +872,37 @@ T.createGuid = function()
   local guid <const> =  string.format("%0.8x-%0.4x-%0.4x-%0.4x-%0.4x%0.4x%0.4x",n1,n2,n3,n4,n5,n6,n7)
   -- print(guid)
   return guid
+end
+
+-- Build the EventFilter ExtensionObject used by an Event MonitoredItem.
+-- A string selects a BaseEventType field in namespace 0; callers may also
+-- provide a complete SimpleAttributeOperand table for custom field paths.
+T.newEventFilter = function(fields, whereClause)
+  if type(fields) ~= "table" or #fields == 0 then
+    error("event filter requires at least one selected field")
+  end
+  local clauses = {}
+  for i, field in ipairs(fields) do
+    if type(field) == "string" then
+      clauses[i] = {
+        TypeDefinitionId = "i=2041",
+        BrowsePath = {{ns = 0, Name = field}},
+        AttributeId = c.AttributeId.Value,
+        IndexRange = "",
+      }
+    elseif type(field) == "table" then
+      clauses[i] = T.copy(field)
+    else
+      error("invalid event field")
+    end
+  end
+  return {
+    TypeId = "i=725",
+    Body = {
+      SelectClauses = clauses,
+      WhereClause = whereClause or {Elements = {}},
+    },
+  }
 end
 
 T.parseUrl = function(endpointUrl)

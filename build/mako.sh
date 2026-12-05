@@ -20,23 +20,11 @@ shopt -s dotglob
 cp -R ../../src/core/* . || exit 1
 cp -R ../../src/mako/* . || exit 1
 
-# BA_ENABLE_LUA_OPCUA=2 - include only C-part
-# BA_ENABLE_LUA_OPCUA=1 - include C and LUA parts
-if [ -n "${OPCUA_ROOT}" ]; then
+# OPCUA_ROOT builds supply both the module and its Lua files separately.
+if [ -n "$OPCUA_ROOT" ]; then
     BA_ENABLE_LUA_OPCUA=2
 fi
-
-if [ -z "$BA_ENABLE_LUA_OPCUA" ] || [ "$BA_ENABLE_LUA_OPCUA" == "1" ]; then
-    if [ -z "${OPCUA_ROOT}" ] ; then
-        OPCUA_SRC_ROOT="../../src"
-    else
-        OPCUA_SRC_ROOT=${OPCUA_ROOT}/lua
-    fi
-    echo "Including OPCUA"
-    cp -R ${OPCUA_SRC_ROOT}/opcua .lua/ || exit 1
-else
-    echo "Excluding OPCUA"
-fi
+bash ../copy-opcua.sh "${BA_ENABLE_LUA_OPCUA:-1}" || exit 1
 
 for required in .lua/acme/runtime.lua .lua/acme/dns.lua .lua/acme/http.lua .lua/acme/_server.lua; do
     if [ ! -f "$required" ]; then
@@ -89,7 +77,7 @@ if [ "$userResponse" = "y" ]; then
 fi
 
 echo "Creating the zip file"
-zip -D -q -u -r -9 ../mako.zip .
+bash ../resource-zip.sh ../mako.zip no || exit 1
 cd ..
 
 echo "Done"

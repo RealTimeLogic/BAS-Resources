@@ -33,27 +33,19 @@ for %%i in (.lua\seed.lua .lua\acme\runtime.lua .lua\acme\dns.lua .lua\acme\http
    )
 )
 
-if defined BA_ENABLE_LUA_OPCUA (
-   if "%BA_ENABLE_LUA_OPCUA%" == "1" (
-      goto YesOPCUA
-   ) else (
-      goto NoOPCUA
-   )
-)
-if /i "%IncludeOpcUa%"=="yes" goto YesOPCUA
+if defined BA_ENABLE_LUA_OPCUA goto PackageOPCUA
+set "BA_ENABLE_LUA_OPCUA=3"
+if /i "%IncludeOpcUa%"=="yes" goto PackageOPCUA
 if /i "%IncludeOpcUa%"=="no" goto NoOPCUA
 choice /C YN /M "Do you want to include OPC-UA "
 if errorlevel 2 goto NoOPCUA
-
-:YesOPCUA
-echo Including OPC-UA.
-xcopy ..\..\src\opcua .lua\opcua\ /eq || goto BuildFailed
-goto ContinueAfterOPCUA
+goto PackageOPCUA
 
 :NoOPCUA
-echo OPC-UA inclusion skipped.
+set "BA_ENABLE_LUA_OPCUA=0"
+:PackageOPCUA
+call "%~dp0copy-opcua.cmd" "%BA_ENABLE_LUA_OPCUA%" || goto BuildFailed
 
-:ContinueAfterOPCUA
 rem Standalone Xedge uses the CA array compiled into BAS.
 if exist ".certificate\cacert.shark" del /q ".certificate\cacert.shark"
 if exist ".certificate\cacert.shark" goto BuildFailed
@@ -98,7 +90,7 @@ if /i "%userResponse%"=="y" (
 )
 
 echo Creating the zip file
-zip.exe -D -q -u -r -9 ../Xedge.zip . || goto BuildFailed
+call "%~dp0resource-zip.cmd" "../Xedge.zip" yes || goto BuildFailed
 cd .. || goto BuildFailed
 if not defined NO_BIN2C (
    bin2c.exe -z getLspZipReader Xedge.zip XedgeZip.c || goto BuildFailed

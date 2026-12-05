@@ -150,6 +150,16 @@ local c = {
   },
 
   --
+  -- The bits exposed by the EventNotifier attribute of Objects and Views.
+  --
+  EventNotifierType = {
+    None = 0,
+    SubscribeToEvents = 1,
+    HistoryRead = 4,
+    HistoryWrite = 8,
+  },
+
+  --
   -- The directions of the references to return.
   --
   BrowseDirection = {

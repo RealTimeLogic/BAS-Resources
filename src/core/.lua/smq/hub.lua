@@ -1,4 +1,4 @@
---SMQ Hub/Broker. Copyright Real Time Logic.
+--SMQ Hub/Broker. Copyright Real Time Logic 2026.
 
 local sn2h=ba.socket.n2h
 local sh2n=ba.socket.h2n
@@ -16,7 +16,6 @@ local next=next
 local collectgarbage=collectgarbage
 local assert=assert
 local setmetatable=setmetatable
-local G=_G
 
 local MsgInit = 1
 local MsgConnect = 2
@@ -859,10 +858,8 @@ local function onJsonMsg(ps,onmsg,data,ptid,tid,stid)
    if t then
       onmsg(t,ptid,tid,stid)
    else
-      local logdata=data
-      pcall(function() logdata=tconcat({data:byte()}," ") end)
       prepLog(ps.env,nil,"JSON parse err for: ptid=%d, tid=%d, subtid=%d, data='%s'",
-	      ptid,tid,stid, logdata)
+	      ptid,tid,stid, data:byte() or "")
       onmsg(data,ptid,tid,stid)
    end
 end
@@ -966,7 +963,7 @@ local function lPublish(_ENV, data, topic, subtopic)
 	    qHead = nextHead
 	    qElems = qElems + 1
 	 else
-	    prepLog(_ENV,nil,pfmt("Queue full: dropping tid %X",tid))
+	    prepLog(_ENV,nil,"Queue full: dropping tid %X",tid)
 	    return nil,"full"
 	 end
       end

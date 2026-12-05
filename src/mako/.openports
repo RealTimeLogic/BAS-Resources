@@ -72,9 +72,9 @@ local function findListenSocket(prefPort, startPort, endPort)
 end
 
 cfg.intf=conf.host
-local port=findListenSocket(conf.port or 80,9357,9370, cfg)
+local port=findListenSocket(conf.port or 80,9357,9370)
 cfg.intf=conf.sslhost
-local sport=findListenSocket(conf.sslport or 443,9443,9460, cfg)
+local sport=findListenSocket(conf.sslport or 443,9443,9460)
 ba.serverport=port
 ba.serversslport=sport
 
@@ -86,7 +86,7 @@ if port ~= 0 then
    printListenPort(ba.lcon6, port)
    cfg.ipv6=false
    ba.lcon=ba.create.servcon(port,cfg)
-   printListenPort(ba.lcon6 or ba.lcon, port, {})
+   printListenPort(ba.lcon6 or ba.lcon, port)
    mako.port=port
 end
 
@@ -112,7 +112,7 @@ local function findAndLoadCert(loadCert,certf,keyf)
    if path then
       certf = mkname(path,certf)
       if xio:stat(certf) then
-	 cert,err = loadCert(xio, certf, keyf and mkname(path,keyf))
+	 cert = loadCert(xio, certf, keyf and mkname(path,keyf))
 	 if not cert and keyf then certf = keyf end -- For error info below
       end
    end
@@ -121,35 +121,6 @@ local function findAndLoadCert(loadCert,certf,keyf)
       err=err or msg
       print(msg)
    end
-end
-
--- Default TPM identity: reuse the named key and renew its public certificate
--- at startup. Configured identities bypass this default.
-local function selfsigned(shark)
-   local t,name=ba.tpm,"mako-default"
-   if not t then return nil,"TPM unavailable; TLS is not enabled" end
-   local ok,err
-   if not t.haskey(name) then
-      ok,err=t.createkey(name,{curve="SECP256R1"})
-      if not ok then return nil,err end
-   end
-   local csr
-   csr,err=t.createcsr(name,{commonname="localhost"},"localhost;IP:127.0.0.1",{},{})
-   if not csr then return nil,err end
-   -- The CSR and its names were generated locally above.
-   local function approve() return true end
-   local now=os.time()
-   local serial=string.unpack(">I8",ba.rndbs(8))&0x7fffffffffffffff
-   if serial==0 then serial=1 end
-   local cert
-   cert,err=t.createcertificate(name,csr,os.date("!*t",now-60),
-      os.date("!*t",now+365*86400),serial,{profile="tlsServerSelfSigned",approveSANs=approve})
-   if not cert then return nil,err end
-   cert,err=t.sharkcert(name,cert)
-   if not cert then return nil,err end
-   ok,err=shark:addcert(cert)
-   if not ok then return nil,err end
-   return shark
 end
 
 -- Make shark object and set certificates as per config 'conf' (cf) file
@@ -178,7 +149,7 @@ local function mkshark(cf, usebuiltin, keys, certs)
    if not err and ((cf.keyfile and cf.certfile) or (keys and certs)) then
       local function loadCert(xio,certf,keyf)
 	 local cert,op
-	 if not xio:stat(keyf) then return end
+	 if not xio:stat(keyf) then err=fmt("Key file %s not found",keyf) return end
 	 if ba.create.sharkcert then
 	    cert,err=ba.create.sharkcert(xio,certf,keyf,"sharkssl")
 	 end
@@ -186,20 +157,22 @@ local function mkshark(cf, usebuiltin, keys, certs)
 	    local certd=rw.file(xio,certf)
 	    op,err=rw.json(xio,keyf)
 	    if op and certd then
-	       if "string" == type(op.keyname) then
-		  local n=op.keyname
-		  if not ba.tpm.haskey(n) then ba.tpm.createkey(n,op) end
-		  cert,err=ba.tpm.sharkcert(n,certd)
-	       else
-		  err=fmt("File %s corrupt",xio:realpath(keyf))
-		  err="corrupt"
-	       end
+               local n=op.keyname
+               if type(n) ~= "string" then
+                  err="corrupt"
+               elseif not ba.tpm then
+                  err="TPM unavailable"
+               else
+                  if not ba.tpm.haskey(n) then
+                     local _,keyErr=ba.tpm.createkey(n,op)
+                     err=keyErr
+                  end
+                  if not err then cert,err=ba.tpm.sharkcert(n,certd) end
+               end
 	    end
 	 end
-	 if cert and shrk:addcert(cert) then
-	 else
-	    cert=nil
-	 end
+	 if cert and not shrk:addcert(cert) then cert,err=nil,"certificate rejected" end
+	 if not cert then err=err or "certificate unavailable" end
 	 print(fmt('Loading certificate "%s"%s',certf,cert and "" or (" failed! "..err)))
 	 return cert
       end
@@ -216,13 +189,14 @@ local function mkshark(cf, usebuiltin, keys, certs)
       if keys then
 	 local hio=ba.openio"home"
 	 for i,k in ipairs(keys) do
-	    loadCert(hio, certs[i], k)
+	    if not loadCert(hio,certs[i],k) then break end
 	 end
       end
    elseif usebuiltin then
       if err then return nil,err end
       if cf.keyfile or cf.certfile then return nil,"Both keyfile and certfile are required" end
-      return selfsigned(shrk)
+      local selfsigned=assert(iovm:loadfile".lua/selfsigned.lua")
+      return selfsigned(shrk,"mako-default")
    else
       err="No Cert"
    end

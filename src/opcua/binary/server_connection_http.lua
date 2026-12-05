@@ -18,7 +18,6 @@ local traceE = trace.err
 local traceI = trace.inf
 
 local Good = StatusCode.Good
-local BadNotImplemented = StatusCode.BadNotImplemented
 local BadCommunicationError = StatusCode.BadCommunicationError
 local BadDecodingError = StatusCode.BadDecodingError
 
@@ -54,77 +53,20 @@ local function processWebSocket(socket, connection)
 end
 
 function S:processData(securityPolicyUri)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-  if dbgOn then traceD(fmt("%s Decoding new message", self.logId)) end
-
   local msg = self.decoder:message()
-  if dbgOn then traceD(fmt("%s Processing message ID: %s", self.logId, msg.TypeId)) end
-
-  local i = msg.TypeId
-  if i == Msg.FIND_SERVERS_REQUEST then
-    return self:processRequest(nil, msg, Msg.FIND_SERVERS_RESPONSE, self.services.findServers, "FindServers")
-  elseif i == Msg.GET_ENDPOINTS_REQUEST then
-    return self:processRequest(nil, msg, Msg.GET_ENDPOINTS_RESPONSE, self.services.getEndpoints, "GetEndpoints")
-  elseif i == Msg.CREATE_SESSION_REQUEST then
-    local channel = {
+  local channel
+  if msg.TypeId == Msg.CREATE_SESSION_REQUEST then
+    channel = {
       getLocalPolicy = function()
         local policy = self.security(securityPolicyUri)
         if securityPolicyUri ~= const.SecurityPolicy.None then
           policy:setSecureMode(const.MessageSecurityMode.Sign)
         end
         return policy
-      end
+      end,
     }
-    self:processRequest(channel, msg, Msg.CREATE_SESSION_RESPONSE, self.services.createSession, "CreateSession")
-  elseif i == Msg.ACTIVATE_SESSION_REQUEST then
-    self:processRequest(nil, msg, Msg.ACTIVATE_SESSION_RESPONSE, self.services.activateSession, "ActivateSession")
-  elseif i == Msg.CLOSE_SESSION_REQUEST then
-    self:processRequest(nil, msg, Msg.CLOSE_SESSION_RESPONSE, self.services.closeSession, "CloseSession")
-  elseif i == Msg.BROWSE_REQUEST then
-    self:processRequest(nil, msg, Msg.BROWSE_RESPONSE,       self.services.browse, "Browse")
-  elseif i == Msg.READ_REQUEST then
-    self:processRequest(nil, msg, Msg.READ_RESPONSE,       self.services.read, "Read")
-  elseif i == Msg.WRITE_REQUEST then
-    self:processRequest(nil, msg, Msg.WRITE_RESPONSE,       self.services.write, "Write")
-  elseif i == Msg.CREATE_SUBSCRIPTION_REQUEST then
-    self:processRequest(nil, msg, Msg.CREATE_SUBSCRIPTION_RESPONSE, self.services.createSubscription, "CreateSubscription")
-  elseif i == Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_REQUEST then
-    self:processRequest(nil, msg, Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_RESPONSE, self.services.translateBrowsePaths, "TranslateBrowsePathsToNodeIds")
-  elseif i == Msg.ADD_NODES_REQUEST then
-    self:processRequest(nil, msg, Msg.ADD_NODES_RESPONSE, self.services.addNodes, "AddNodes")
-  elseif i == Msg.DELETE_NODES_REQUEST then
-    self:processRequest(nil, msg, Msg.DELETE_NODES_RESPONSE, self.services.deleteNodes, "DeleteNodes")
-  else
-    -- TODO NEED REMOVE EXTRA DATA OF NOT IMPLEMENTED REQUEST BODY
-    if errOn then traceE(fmt("%s Invalid message ID: %d", self.logId, i)) end
-    self:responseServiceFault(msg, BadNotImplemented)
   end
-end
-
-function S:processRequest(channel, msg, type, service, reqName)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-
-  local request = msg.Body
-  -- Decode request
-  if dbgOn then traceD(fmt("%s Processing %s request handle %d", self.logId, reqName, request.RequestHeader.RequestHandle)) end
-
-  local suc, result = pcall(service, self.services, request, channel)
-
-  -- Encode response
-  if suc then
-    if dbgOn then traceD(fmt("%s Encoding %s response", self.logId, reqName)) end
-    local response = self.encoder:createResponse(type, self:fillResponseParams(msg, 0), result)
-    if dbgOn then tools.printTable(fmt("%s | response", self.logId), response, traceD) end
-
-    self.encoder:message(response)
-    return result
-  else
-    if errOn then traceE(fmt("%s Failed call %s: %s", self.logId, reqName, result)) end
-    if dbgOn then traceD(fmt("%s Encoding %s service fault: %s", self.logId, reqName, result)) end
-    self:responseServiceFault(msg, result)
-  end
+  return self.services:processRequest(self, msg, channel)
 end
 
 function S.fillResponseParams(_, msg, statusCode)

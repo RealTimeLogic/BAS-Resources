@@ -65,8 +65,8 @@ function tpm.jsonuser(name,global)
       setdb=function(cipher)
          if type(cipher)~="string" then return nil,"Data corrupt" end
          local json=psa("jsonopen",name,global,cipher)
-         local ok,data=pcall(decode,json)
-         if not ok or not data then return nil,"Data corrupt" end
+         local data=json and decode(json)
+         if not data then return nil,"Data corrupt" end
          local ok,err=ju:set(data)
          if ok then db=data end
          return ok,err

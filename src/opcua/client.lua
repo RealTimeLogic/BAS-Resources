@@ -341,6 +341,7 @@ function C:processOpenSecureChannelResponse(response)
   local infOn = self.config.logging.services.infOn
   local errOn = self.config.logging.services.errOn
 
+  self.channelRenewing = false
   if response.ResponseHeader.ServiceResult ~= 0 then
     if errOn then traceE(fmt("client | Secure channel error: %s", response.ResponseHeader.ServiceResult)) end
     return
@@ -487,17 +488,25 @@ end
 
 function C:renewSecureChannel()
   local dbgOn = self.config.logging.services.dbgOn
+  if self.channelRenewing then
+    if dbgOn then traceD("client | Secure channel renewal already in progress") end
+    return
+  end
   if dbgOn then traceD("client | Renew secure channel") end
   if not self:connected() then
     return nil, BadNotConnected
   end
 
+  self.channelRenewing = true
   if self.policy then
     self.channelNonce = self.policy:genNonce()
   end
 
   local request, err = self.services:createRequest(MessageId.OPEN_SECURE_CHANNEL_REQUEST)
-  if err then return nil, err end
+  if err then
+    self.channelRenewing = false
+    return nil, err
+  end
 
   request.ClientProtocolVersion = 0
   request.RequestType = SecurityTokenRequestType.Renew
@@ -505,7 +514,14 @@ function C:renewSecureChannel()
   request.ClientNonce = self.channelNonce
   request.RequestedLifetime = self.channelLifetime
 
-  return self:execRequest(request, function() end)
+  local response
+  response, err = self:execRequest(request, function()
+    self.channelRenewing = false
+  end)
+  if err then
+    self.channelRenewing = false
+  end
+  return response, err
 end
 
 function C:checkSecureChannel()
@@ -909,129 +925,6 @@ function C:write(nodes, callback)
 end
 
 
-function C:addNodes(params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.ADD_NODES_REQUEST, params)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-function C:deleteNodes(params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err =
-    self.services:createRequest(MessageId.DELETE_NODES_REQUEST, params)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-function C:createSubscription(sub, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.CREATE_SUBSCRIPTION_REQUEST, sub)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-local function subscriptionRequest(self, typeId, params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-  if typeId == MessageId.CREATE_MONITORED_ITEMS_REQUEST then
-    for _, item in ipairs(params.ItemsToCreate or {}) do
-      local node = item.ItemToMonitor
-      node.IndexRange = node.IndexRange or ""
-      node.DataEncoding = node.DataEncoding or {ns = 0}
-      local p = item.RequestedParameters
-      p.Filter = p.Filter or {TypeId = "i=0"}
-    end
-  elseif typeId == MessageId.MODIFY_MONITORED_ITEMS_REQUEST then
-    for _, item in ipairs(params.ItemsToModify or {}) do
-      local p = item.RequestedParameters
-      p.Filter = p.Filter or {TypeId = "i=0"}
-    end
-  end
-  local request
-  request, err = self.services:createRequest(typeId, params)
-  if err then
-    return nil, err
-  end
-  if params and params.TimeoutHint then
-    request.RequestHeader.TimeoutHint = params.TimeoutHint
-  end
-  return self:execRequest(request, callback)
-end
-
-function C:modifySubscription(params, callback)
-  return subscriptionRequest(self, MessageId.MODIFY_SUBSCRIPTION_REQUEST, params, callback)
-end
-
-function C:deleteSubscriptions(subscriptionIds, callback)
-  if type(subscriptionIds) == "number" then
-    subscriptionIds = {subscriptionIds}
-  end
-
-  local params = {SubscriptionIds = subscriptionIds}
-  return subscriptionRequest(self, MessageId.DELETE_SUBSCRIPTIONS_REQUEST, params, callback)
-end
-
-function C:setPublishingMode(params, callback)
-  return subscriptionRequest(self, MessageId.SET_PUBLISHING_MODE_REQUEST, params, callback)
-end
-
-function C:createMonitoredItems(params, callback)
-  return subscriptionRequest(self, MessageId.CREATE_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-function C:modifyMonitoredItems(params, callback)
-  return subscriptionRequest(self, MessageId.MODIFY_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-function C:setMonitoringMode(params, callback)
-  return subscriptionRequest(self, MessageId.SET_MONITORING_MODE_REQUEST, params, callback)
-end
-
-function C:deleteMonitoredItems(params, callback)
-  return subscriptionRequest(self, MessageId.DELETE_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-function C:publish(params, callback)
-  return subscriptionRequest(self, MessageId.PUBLISH_REQUEST, params, callback)
-end
-
-function C:republish(params, callback)
-  return subscriptionRequest(self, MessageId.REPUBLISH_REQUEST, params, callback)
-end
-
 function C:translateBrowsePaths(browsePaths, callback)
   if not self:connected() then
     return nil, BadNotConnected
@@ -1097,8 +990,8 @@ function C:closeSecureChannel(callback)
     self.channelTimer:cancel()
     if dbgOn then traceD("client | channel refresh timer stopped") end
     self.channelTimer = nil
-    self.needRenewChannel = false
   end
+  self.channelRenewing = false
 
   if dbgOn then traceD(fmt("client | Sending close secure channel request")) end
   local request, err = self.services:createRequest(MessageId.CLOSE_SECURE_CHANNEL_REQUEST)
@@ -1163,41 +1056,19 @@ function C:getEndpoints(params, callback)
   return self:execRequest(request, callback)
 end
 
-function C:call(ojectId, methodId, inputArguments, callback)
-
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local params = {
-    MethodsToCall = {
-      {
-        ObjectId = ojectId,
-        MethodId = methodId,
-        InputArguments = inputArguments
-      }
-    }
-  }
-
-  local request
-  request, err = self.services:createRequest(MessageId.CALL_REQUEST, params)
-  if err then return nil, err end
-  request.LocaleIds = {}
-  request.ProfileUris = {}
-
-  return self:execRequest(request, callback)
-end
-
 function C:connected()
   if self.services == nil then
     return false
   end
   return self.services:connected()
+end
+
+-- The minimal distribution omits client services whose types require the full model.
+local extensionLoaded, extendClient = pcall(require, "opcua.client_ext")
+if extensionLoaded then
+  extendClient(C)
+elseif not tostring(extendClient):find("module 'opcua.client_ext' not found:", 1, true) then
+  error(extendClient, 0)
 end
 
 local function NewUaClient(clientConfig, sock, model)
@@ -1208,11 +1079,11 @@ local function NewUaClient(clientConfig, sock, model)
   clientConfig = uaConfig.client(clientConfig)
 
   if model == nil then
-    model = require("opcua.model.import").getBaseModel(clientConfig)
+    model = require("opcua.model.init").getBaseModel(clientConfig)
   end
 
   local c = {
-    needRenewChannel = false,
+    channelRenewing = false,
     config = clientConfig,
     security = securePolicy(clientConfig),
     requests = {},

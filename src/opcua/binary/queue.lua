@@ -24,13 +24,14 @@
 --         Good if ok
 --         BadOutOfMemory if overflows. No data appended.
 --
---   popFront(len, tgt) extract data from begining
---   popBack(data) extract data from end
+--   popFront(len) extract data from beginning
+--   popBack(len) extract data from end
 --      parameters:
 --         len - number of elements to remove
---         tgt - target array where to copy data
 --      returns:
---         Good if ok
+--         Removed bytes as a string, in their original order.
+--         Zero length returns an empty string.
+--      raises:
 --         BadNoData if underflows. Internal state not changed.
 --
 --   __tostring - concat available elements to string
@@ -60,6 +61,7 @@ local BadNoData = st.BadNoData
 local lbacreate = compat.bytearray.create
 local lbasetsize = compat.bytearray.setsize
 local lbasize = compat.bytearray.size
+local lbatostring = compat.bytearray.tostring
 
 local function qpairs(t)
   local function stateless_iter(tbl, k)
@@ -127,7 +129,7 @@ local Q = {
     self.Buf[1] = data
   end,
 
-  popFront=function(self, len, tgt)
+  popFront=function(self, len)
     local buf = self.Buf
     local _, sIx, eIx = lbasize(buf)
     sIx = sIx - 1
@@ -135,28 +137,29 @@ local Q = {
       error(BadNoData)
     end
 
-    if tgt ~= nil then
-      for i=1,len do
-        tgt[i] = buf[i]
-      end
+    if len == 0 then
+      return ""
     end
 
+    local data = lbatostring(buf, 1, len)
     lbasetsize(buf, sIx + 1 + len, eIx)
+    return data
   end,
 
-  popBack=function(self, len, tgt)
+  popBack=function(self, len)
     local buf = self.Buf
     local sz = #buf
     if len > sz then
       error(BadNoData)
     end
 
-    local si = sz - len
-    for i=1,len do
-      tgt[i] = buf[si + i]
+    if len == 0 then
+      return ""
     end
+    local data = lbatostring(buf, sz - len + 1, sz)
     local _,s,e = lbasize(buf)
     lbasetsize(buf, s, e - len)
+    return data
   end,
 
   clear=function(self, zero)

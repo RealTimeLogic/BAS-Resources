@@ -112,8 +112,7 @@ local function readJson(io,path)
       if not fp then return end
       local raw=fp:read"a"
       fp:close()
-      local ok,value=pcall(ba.json.decode,raw or "")
-      return ok and type(value) == "table" and value or nil
+      if raw then return ba.json.decode(raw) end
    end
    return read(path) or read(path..".bak"),io:stat(path) or io:stat(path..".bak")
 end

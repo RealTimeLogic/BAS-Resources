@@ -1,7 +1,7 @@
 --[[
 
 xmlrpc.lua: XML-RPC stack
-Copyright (C) Real-Time Logic 2010 - 2012
+Copyright (C) Real-Time Logic 2010 - 2026
 $Id$
 
 The Lua XML-RPC implementation replaces the original C implementation.
@@ -16,7 +16,6 @@ local assert,error,type,pairs,ipairs,next,pcall,setmetatable =
       assert,error,type,pairs,ipairs,next,pcall,setmetatable
 
 local unpack,deflate,b64decode=table.unpack,ba.deflate,ba.b64decode
-local baloadfile = ba.loadfile
 
 local encIso8601 = ba.xmlrpc.iso8601
 local encBase64 = ba.xmlrpc.base64
@@ -27,7 +26,6 @@ local tonumber=tonumber
 
 local xparser =require"xparser"	    -- xml parser engine
 local xml2table =require"xml2table" -- standard parser callback function
-local G=_G
 
 local _ENV={}
 
@@ -118,7 +116,7 @@ do -- Param decoding
             tinsert(args, xparam(v.elements))
          end
       end
-      local ok, _, intf, method = sfind(methodName, "^([^.]+)%.(.+)$")
+      local intf, method = strmatch(methodName, "^([^.]+)%.(.+)$")
       if not intf then
          if methodName=="" or sfind(methodName,".",1,true) then
             doError(fmt("Invalid method name: %s",methodName))

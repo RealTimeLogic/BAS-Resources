@@ -77,7 +77,7 @@ local function aEncrypt(data, cert, key, pos, params)
   _,_,ei = bytearray.size(data)
   assert((ei - pos) % dataBlockSize == 0)
 
-  local blocks = ((ei - pos) / dataBlockSize) & 0xFFFFFFFF
+  local blocks = ((ei - pos) // dataBlockSize) & 0xFFFFFFFF
   local chunkSize = pos + blocks * blockSize
   -- Encrypt
   local chunk = bytearray.create(chunkSize)
@@ -442,7 +442,11 @@ local function createPolicy(modes, params, fsIo)
     end,
 
     tailSize = function(self)
-      return self.params.hmacSize + 1
+      -- Encryption needs a padding-size byte and up to blockSize - 1 pad bytes.
+      if self.secureMode == 3 then
+        return self.params.hmacSize + self.params.symmetricBlockSize
+      end
+      return self.params.hmacSize
     end
   }
 

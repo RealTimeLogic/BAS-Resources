@@ -1,51 +1,24 @@
-local compat = require("opcua.compat")
 local n = require("opcua.node_id")
+local q = require("opcua.binary.queue")
 local s = require("opcua.status_codes")
+local tools = require("opcua.tools")
 local math = require("math")
 local tins = table.insert
 
 local floor = math.floor
-local ldexp = math.ldexp or function(x,e)
-  return x * (2 ^ e)
-end
+local unpack = string.unpack
 
 local BadInternalError = s.BadInternalError
 local BadDecodingError = s.BadDecodingError
 -- local BadNoData = s.BadNoData
 
-local function integer(dec, size, signed)
-  if size < 0 or size > 8 or size & (size - 1) ~= 0 then
-    error(BadInternalError)
-  end
-
+local function unpackNumber(dec, size, format)
   if dec.bitNum ~= 0 then
     error(BadDecodingError)
   end
 
-  local data = {}
-  dec.data:popFront(size, data)
-
-  local val = 0
-  for i = 1,size do
-    local b = data[i]
-    if b < 0 or b > 255 then
-      error(BadDecodingError)
-    end
-    local shift = 8 * (i - 1)
-    val = (b << shift) | val
-  end
-
-  local sign = (1 << (8 * size - 1))
-  local mask = sign-1
-
-  local value
-  if signed and (val & sign) ~= 0 then
-    value = ((~val) & mask) + 1
-    value = -value
-  else
-    value = val
-  end
-
+  local data = dec.data:popFront(size)
+  local value = unpack(format, data)
   return value
 end
 
@@ -83,73 +56,49 @@ function dec:bit(count)
 end
 
 function dec:boolean()
-  local value = integer(self, 1, false)
+  local value = unpackNumber(self, 1, "<I1")
   value = value ~= 0 and true or false
   return value
 end
 
 function dec:int8()
-  return integer(self, 1, true)
+  return unpackNumber(self, 1, "<i1")
 end
 
 function dec:uint8()
-  return integer(self, 1, false)
+  return unpackNumber(self, 1, "<I1")
 end
 
 function dec:int16()
-  return integer(self, 2, true)
+  return unpackNumber(self, 2, "<i2")
 end
 
 function dec:uint16()
-  return integer(self, 2, false)
+  return unpackNumber(self, 2, "<I2")
 end
 
 function dec:int32()
-  return integer(self, 4, true)
+  return unpackNumber(self, 4, "<i4")
 end
 
 function dec:uint32()
-  return integer(self, 4, false)
+  return unpackNumber(self, 4, "<I4")
 end
 
 function dec:int64()
-  return integer(self, 8, true)
+  return unpackNumber(self, 8, "<i8")
 end
 
 function dec:uint64()
-  return integer(self, 8, false)
+  return unpackNumber(self, 8, "<I8")
 end
 
 function dec:float()
-  local int = integer(self, 4, false)
-  local mantissa = int & 0x007FFFFF
-  local exponent = (int >> 23) & 0xFF
-  local double = ldexp(1+mantissa/0x800000, exponent-0x7F)
-  if (int & 0x80000000) ~= 0 then
-    double = -double
-  end
-  return double
+  return unpackNumber(self, 4, "<f")
 end
 
 function dec:double()
-  -- we can't parse integer as with float because lua can't 64-bit integers
-  -- parse byte-by-byte
-  local b1 = self:uint8()
-  local b2 = self:uint8()
-  local b3 = self:uint8()
-  local b4 = self:uint8()
-  local b5 = self:uint8()
-  local b6 = self:uint8()
-  local b7 = self:uint8()
-  local b8 = self:uint8()
-
-  local mantissa = b1 | (b2 << 8) | (b3 << 16) | (b4 << 24) | (b5 << 32) | (b6 << 40) | ((b7 & 0x0F) << 48)
-  local exponent = ((b7 &0xFF)>> 4) | ((b8 & 0x7F) << 4)
-  local double = ldexp(1+mantissa/(1<<52), exponent-0x3FF)
-  if (b8 & 0x80) ~= 0 then
-    double = -double
-  end
-  return double
+  return unpackNumber(self, 8, "<d")
 end
 
 function dec:dateTime()
@@ -174,19 +123,14 @@ function dec:array(size)
     error(BadDecodingError)
   end
 
-  -- if #self.data.Buf < size then
-  --   error(BadNoData)
-  -- end
-
   if size == 0 then
     return ""
   end
 
-  local data = compat.bytearray.create(size)
-  for i = 1,size do
-    data[i] = self:uint8()
+  if self.bitNum ~= 0 then
+    error(BadDecodingError)
   end
-  return tostring(data)
+  return self.data:popFront(size)
 end
 
 function dec:string()
@@ -392,15 +336,38 @@ function dec:extensionObject(decoder)
     TypeId = dataTypeId
   }
 
-  local binaryBody = self:bit()
-  self:bit(7)
-  if binaryBody ~= 0 then
-    if encF then
-      self:uint32()
-      v.Body = decoder:Decode(dataTypeId)
-    else
-      v.Body = self:byteString()
+  -- Valid body encodings are None (0), ByteString (1), and XmlElement (2).
+  local encoding = self:uint8()
+  if encoding == 0 then
+    return v
+  elseif encoding ~= 1 and encoding ~= 2 then
+    error(BadDecodingError)
+  end
+
+  local bodyLength = self:uint32()
+  if bodyLength == 0xFFFFFFFF then
+    return v
+  elseif bodyLength > 0x7FFFFFFF then
+    error(BadDecodingError)
+  end
+
+  local body = self:array(bodyLength)
+
+  if encoding == 1 and encF then
+    -- Isolate a known binary body so an invalid length cannot consume the
+    -- following field, and require the body to match its resolved data type.
+    local bodyData = q.new(bodyLength)
+    bodyData:pushBack(body)
+    local bodyDecoder = decoder.model:createBinaryDecoder(bodyData)
+    body = bodyDecoder:Decode(dataTypeId)
+    if #bodyData ~= 0 then
+      error(BadDecodingError)
     end
+  end
+
+  v.Body = body
+  if not tools.extensionObjectValid(v) then
+    error(BadDecodingError)
   end
   return v
 end

@@ -648,7 +648,6 @@ function initEditor() {
 
 
 let createTree // Function
-let selpn; // the currently selected pn (path+name)
 let tree; // the one and only tree instance
 
 // The base added to pn to build a URL that can be used by the Web File Server at /rtl/apps/
@@ -907,7 +906,6 @@ function inittree() {
   });
 
   function ct() {
-    selpn=undefined;
     let selected,apps={},root=el('div',{class:'xtree'});
     q('#TreeCont').replaceChildren(root);
 
@@ -924,7 +922,6 @@ function inittree() {
       selected=n;
       n.e.classList.add('selected');
       n.e.focus();
-      selpn=path(n);
       if(!n.dir && act) openSelFile(n);
     }
     function add(o,p) {
@@ -980,14 +977,13 @@ function inittree() {
       (n.d||n.e).remove();
       if(selected==n) {
 	selected=undefined;
-	if(next) select(next,false); else selpn=undefined;
+	if(next) select(next,false);
       }
     }
     function rename(n,name) {
       n.name=name;
       n.e.textContent=name;
       if(!n.dir) n.e.dataset.ext=getFileExt(name);
-      if(selected==n) selpn=path(n);
     }
     tree={path,add,open:load,remove,rename,select,active:()=>selected?.e};
 
@@ -1790,7 +1786,7 @@ addEventListener("load",()=> {
 	q("#IdeCfg").onclick=ideCfg;
     }, data);
 	addEventListener("beforeunload",e=>{
-	for(const [file,changed] of Object.entries(editors)) {
+	for(const changed of Object.values(editors)) {
 	    if(changed) {
 		e.returnValue = 'You have unfinished changes!';
 		e.preventDefault();
@@ -1800,7 +1796,7 @@ addEventListener("load",()=> {
 	});
 });
 
-function onreconnect() { //Called by TraceLogger
+window.onreconnect=function() { // Called by the TraceLogger iframe
     sendCmd("getionames",(rsp)=>{
 	ios={}
 	rsp.ios.forEach((name)=>ios[name]=true);

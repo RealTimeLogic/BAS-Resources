@@ -2,8 +2,10 @@
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 cd "$script_dir" || exit 1
-export PATH="$script_dir/../tools/linux:$PATH"
-chmod +x ../tools/linux/*
+if [ -d "$script_dir/../tools/linux" ]; then
+    export PATH="$script_dir/../tools/linux:$PATH"
+    chmod +x ../tools/linux/*
+fi
 executables="zip bin2c"
 for i in $executables; do
     if ! command -v $i &> /dev/null; then
@@ -38,18 +40,15 @@ done
 if [ -z "$BA_ENABLE_LUA_OPCUA" ] ; then
     read -p "Do you want to include OPC-UA (y/n)? " userResponse
     if [ "$userResponse" = "y" ] ; then
-        BA_ENABLE_LUA_OPCUA=1
+        BA_ENABLE_LUA_OPCUA=3
     else
         BA_ENABLE_LUA_OPCUA=0
     fi
 fi
 
-if [ "$BA_ENABLE_LUA_OPCUA" != "0" ] ; then
-    echo "Including OPCUA"
-    cp -R ../../src/opcua .lua/ || exit 1
-else
-    echo "Excluding OPCUA"
-fi
+# Firmware builders may stage just Xedge.sh and a link to the resource src tree.
+resource_src=$(cd -P ../../src && pwd) || exit 1
+bash "$resource_src/../build/copy-opcua.sh" "$BA_ENABLE_LUA_OPCUA" || exit 1
 
 # Standalone Xedge uses the CA array compiled into BAS.
 rm -f .certificate/cacert.shark || exit 1
@@ -93,7 +92,7 @@ if [ "$userResponse" = "y" ]; then
 fi
 
 echo "Creating the zip file"
-zip -D -q -u -r -9 ../Xedge.zip .
+bash "$resource_src/../build/resource-zip.sh" ../Xedge.zip yes || exit 1
 cd ..
 if [ -z "$NO_BIN2C" ]; then
     echo "Running bin2c..."

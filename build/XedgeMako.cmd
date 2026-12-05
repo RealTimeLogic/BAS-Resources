@@ -38,7 +38,7 @@ if /i "%userResponse%"=="y" (
 )
 
 echo Creating the zip file
-zip.exe -D -q -u -r -9 ../Xedge.zip . || goto BuildFailed
+call "%~dp0resource-zip.cmd" "../Xedge.zip" no || goto BuildFailed
 cd .. || goto BuildFailed
 echo Created %~dp0Xedge.zip
 popd

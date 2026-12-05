@@ -10,6 +10,8 @@ local const = require("opcua.const")
 local version = require("opcua.version")
 local s = require("opcua.status_codes")
 local NodeId = require("opcua.node_id")
+local numericRange = require("opcua.numeric_range")
+local Msg = require("opcua.binary.message_id")
 
 local AttributeId = const.AttributeId
 local NodeClass = const.NodeClass
@@ -31,8 +33,6 @@ local BadBrowseDirectionInvalid = s.BadBrowseDirectionInvalid
 local BadReferenceTypeIdInvalid =  s.BadReferenceTypeIdInvalid
 local BadNothingToDo = s.BadNothingToDo
 local BadNoMatch = s.BadNoMatch
-local BadParentNodeIdInvalid = s.BadParentNodeIdInvalid
-local BadTypeDefinitionInvalid = s.BadTypeDefinitionInvalid
 local BadInternalError = s.BadInternalError
 local BadUserAccessDenied = s.BadUserAccessDenied
 local BadIdentityTokenRejected = s.BadIdentityTokenRejected
@@ -43,24 +43,110 @@ local BadTooManySessions = s.BadTooManySessions
 local BadSessionClosed = s.BadSessionClosed
 local BadRequestHeaderInvalid = s.BadRequestHeaderInvalid
 local BadSessionNotActivated = s.BadSessionNotActivated
-local BadNodeIdInvalid = s.BadNodeIdInvalid
 
 local Svc = {}
 Svc.__index = Svc
 
+function Svc:processRequest(connection, msg, channel)
+  local responseType
+  local service
+  local reqName
+  local deferred
+  local requestType = msg.TypeId
+  if requestType == Msg.FIND_SERVERS_REQUEST then
+    responseType = Msg.FIND_SERVERS_RESPONSE
+    service = self.findServers
+    reqName = "FindServers"
+  elseif requestType == Msg.GET_ENDPOINTS_REQUEST then
+    responseType = Msg.GET_ENDPOINTS_RESPONSE
+    service = self.getEndpoints
+    reqName = "GetEndpoints"
+  elseif requestType == Msg.CREATE_SESSION_REQUEST then
+    responseType = Msg.CREATE_SESSION_RESPONSE
+    service = self.createSession
+    reqName = "CreateSession"
+  elseif requestType == Msg.ACTIVATE_SESSION_REQUEST then
+    responseType = Msg.ACTIVATE_SESSION_RESPONSE
+    service = self.activateSession
+    reqName = "ActivateSession"
+  elseif requestType == Msg.CLOSE_SESSION_REQUEST then
+    responseType = Msg.CLOSE_SESSION_RESPONSE
+    service = self.closeSession
+    reqName = "CloseSession"
+  elseif requestType == Msg.BROWSE_REQUEST then
+    responseType = Msg.BROWSE_RESPONSE
+    service = self.browse
+    reqName = "Browse"
+  elseif requestType == Msg.READ_REQUEST then
+    responseType = Msg.READ_RESPONSE
+    service = self.read
+    reqName = "Read"
+  elseif requestType == Msg.WRITE_REQUEST then
+    responseType = Msg.WRITE_RESPONSE
+    service = self.write
+    reqName = "Write"
+  elseif requestType == Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_REQUEST then
+    responseType = Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_RESPONSE
+    service = self.translateBrowsePaths
+    reqName = "TranslateBrowsePathsToNodeIds"
+  elseif self.processRequestExt then
+    responseType, service, reqName, deferred = self:processRequestExt(requestType)
+  end
+
+  if not service or (deferred and not channel) then
+    return connection:responseServiceFault(msg, s.BadServiceUnsupported)
+  end
+
+  local dbgOn = connection.trace.dbgOn
+  local errOn = connection.trace.errOn
+  if dbgOn then traceD(fmt("%s Processing %s request handle %d", connection.logId, reqName, msg.Body.RequestHeader.RequestHandle)) end
+
+  local function respond(result, code)
+    if code then
+      if errOn then traceE(fmt("%s Failed to call %s: %s", connection.logId, reqName, code)) end
+      return connection:responseServiceFault(msg, code)
+    end
+    if dbgOn then traceD(fmt("%s Encoding %s response", connection.logId, reqName)) end
+    local response = connection.encoder:createResponse(responseType,
+      connection:fillResponseParams(msg, Good), result)
+    connection.encoder:message(response)
+    return result
+  end
+
+  local ok
+  local result
+  if deferred then
+    ok, result = pcall(service, self, msg.Body, channel, respond)
+  else
+    ok, result = pcall(service, self, msg.Body, channel)
+  end
+  if not ok then
+    return respond(nil, result)
+  elseif not deferred then
+    return respond(result)
+  end
+end
+
 function Svc:start()
   self.nodeset = self.model.Nodes
   self.srvObject = srvObject()
-  return self.srvObject:start(self.config, self)
+  self.srvObject:start(self.config, self)
+  if self.emitServerState then
+    self:emitServerState(const.ServerState.Running)
+  end
 end
 
 function Svc.hello(--[[endpointUrl]])
 --  self.EndpointUrl = endpointUrl
 end
 
-function Svc:openSecureChannel(_, channel)
+function Svc:openSecureChannel(req, channel)
   local infOn = self.trace.infOn
   if infOn then traceI(fmt("Services:openSecureChannel(ch:%s)", channel.channelId)) end
+  local policy = channel:getLocalPolicy()
+  if self.emitAuditOpenSecureChannel then
+    self:emitAuditOpenSecureChannel(req, channel, true,  policy)
+  end
 end
 
 function Svc:closeSecureChannel(_, channel)
@@ -69,9 +155,10 @@ function Svc:closeSecureChannel(_, channel)
 
   local channelId = channel.channelId
   if self.subscriptions then
-    self.subscriptions:cancelChannel(channel)
+    self.subscriptions:cancelChannel(channelId)
   end
   local session = self.sessions[channelId]
+  self.sessions[channelId] = nil
   if session then
     session.channelId = nil
     if dbgOn then traceD(fmt("Services:closeSecureChannel(ch:%s) Session '%s' deactivated", channelId, session.sessionId)) end
@@ -200,7 +287,7 @@ local function getSessionNum()
   return sessionsNum
 end
 
-function Svc:createSession(req, channel)
+function Svc:createSessionImpl(req, channel)
   assert(channel, "CreateSession call require to pass a channel")
 
   local errOn = self.trace.errOn
@@ -216,7 +303,13 @@ function Svc:createSession(req, channel)
   end
 
   local policy = channel:getLocalPolicy()
-  policy:setRemoteCertificate(req.ClientCertificate)
+  local certificateOk, certificateError = pcall(policy.setRemoteCertificate, policy, req.ClientCertificate)
+  if not certificateOk then
+    if self.emitCertificateAudit then
+      self:emitCertificateAudit(req, {}, req.ClientCertificate, "Client application certificate is invalid")
+    end
+    error(certificateError, 0)
+  end
   local sessionTimeoutSecs = math.max(30000, req.RequestedSessionTimeout) / 1000
   local curTime = os.time()
   session = {
@@ -228,9 +321,10 @@ function Svc:createSession(req, channel)
     nonce = policy:genNonce(32),
     sessionExpirationTime = curTime + sessionTimeoutSecs,
     sessionTimeoutSecs = sessionTimeoutSecs,
-    subscriptions = {},
-    subscriptionCount = 0,
-    publishRequests = {},
+    Subscriptions = {},
+    SubscriptionCount = 0,
+    PublishRequests = {},
+    StatusChanges = {},
   }
 
   local resp = {}
@@ -262,6 +356,22 @@ function Svc:createSession(req, channel)
   if infOn then traceI(fmt("Services:CreateSession(ch:%s) | Created session '%s'  expiration time '%s'", channel.channelId, session.sessionId, session.sessionExpirationTime)) end
 
   return resp
+end
+
+function Svc:createSession(req, channel)
+  local ok, result = pcall(self.createSessionImpl, self, req, channel)
+  local session = {}
+  local revisedSessionTimeout = 0
+  if ok then
+    session = self.sessions[result.AuthenticationToken]
+    revisedSessionTimeout = result.RevisedSessionTimeout
+  end
+
+  if self.emitSessionCreated then
+    self:emitSessionCreated(req, session, ok, revisedSessionTimeout, channel)
+  end
+  if not ok then error(result, 0) end
+  return result
 end
 
 local function decrypt(policy, data)
@@ -304,16 +414,12 @@ local function allowAll()
   return true
 end
 
-function Svc:activateSession(req, channel)
+function Svc:activateSessionImpl(req, channel)
   local errOn = self.trace.errOn
   local infOn = self.trace.infOn
   local dbgOn = self.trace.dbgOn
 
   if dbgOn then traceD(fmt("Services:activateSession |")) end
-
-  -- if channel and channel.channelId == nil then
-  --   error(BadSecureChannelIdInvalid)
-  -- end
 
   local session = self.sessions[req.RequestHeader.AuthenticationToken]
   if not session then
@@ -334,7 +440,11 @@ function Svc:activateSession(req, channel)
   if dbgOn then traceD(fmt("Services:activateSession(%s) | Validating identity token", sessionId)) end
 
   local allowed = false
+  local clientUserId = ""
   local token = req.UserIdentityToken
+  if not tools.extensionObjectValid(token) or type(token.Body) ~= "table" then
+    error(BadIdentityTokenInvalid)
+  end
   local tokenTypeId = token.TypeId
   local authPolicy
   local encryption
@@ -376,10 +486,12 @@ function Svc:activateSession(req, channel)
       error(BadIdentityTokenRejected)
     end
     allowed = authenticate("anonymous")
+    clientUserId = "anonymous"
   elseif tokenTypeId == "i=322" then
     if infOn then traceI(fmt("Services:activateSession(%s) | Check User Name '%s'", sessionId, token.Body.UserName)) end
     local password = decrypt(authPolicy, token.Body.Password)
     allowed = authenticate("username", password, token.Body.UserName)
+    clientUserId = token.Body.UserName or ""
   elseif tokenTypeId == "i=325" then
     if infOn then traceI(fmt("Services:activateSession(%s) | Check x509 certificate", sessionId)) end
     if tokenPolicy.securityPolicyUri and tokenPolicy.securityPolicyUri ~= const.SecurityPolicy.None or req.UserTokenSignature.Signature then
@@ -390,13 +502,20 @@ function Svc:activateSession(req, channel)
         error(BadUserSignatureInvalid)
       end
 
-      authPolicy:setRemoteCertificate(token.Body.CertificateData)
+      local certificateOk, certificateError = pcall(authPolicy.setRemoteCertificate, authPolicy, token.Body.CertificateData)
+      if not certificateOk then
+        if self.emitCertificateAudit then
+          self:emitCertificateAudit(req, session, token.Body.CertificateData, "User certificate is invalid")
+        end
+        error(certificateError, 0)
+      end
       if not checkSignature(authPolicy, req.UserTokenSignature, authPolicy:getLocalCert(), session.nonce) then
         if infOn then traceI(fmt("Services:activateSession(%s) | Invalid user token signature", sessionId)) end
         error(BadUserSignatureInvalid)
       end
     end
     allowed = authenticate("x509", token.Body.CertificateData)
+    clientUserId = "x509"
   elseif tokenTypeId == "i=938" then -- IssuedToken
     local tokenData = decrypt(authPolicy, token.Body.TokenData)
     if tokenPolicy.issuedTokenType == const.IssuedTokenType.Azure then
@@ -415,6 +534,7 @@ function Svc:activateSession(req, channel)
       if errOn then traceE(fmt("Services:activateSession(%s) | Unknown issued token type '%s'", sessionId, tokenPolicy.issuedTokenType)) end
       error(BadIdentityTokenRejected)
     end
+    clientUserId = "issued"
   else
     if errOn then traceE(fmt("Services:activateSession(%s) | Unknown token id '%s'", sessionId, tokenTypeId)) end
     error(BadIdentityTokenRejected)
@@ -431,20 +551,18 @@ function Svc:activateSession(req, channel)
   session.sessionExpirationTime = curTime + session.sessionTimeoutSecs
   session.nonce = policy:genNonce(32)
   session.activated = true
+  session.clientUserId = clientUserId
 
-  -- If session transfered from TCP channel to HTTP channel
-  if channel == nil and session.channelId ~= nil then
-    self.sessions[session.channelId] = nil
+  local previousChannelId = session.channelId
+  if previousChannelId and (not channel or previousChannelId ~= channel.channelId) then
+    if self.subscriptions then self.subscriptions:cancelChannel(previousChannelId) end
+    self.sessions[previousChannelId] = nil
     session.channelId = nil
   end
 
-  -- if session changed channel number
   if channel then
-    if session.channelId and session.channelId ~= channel.channelId then
-      self.sessions[session.channelId] = nil -- remove session from old channel
-    end
     session.channelId = channel.channelId
-    self.sessions[session.channelId] = session -- bin session to new channel
+    self.sessions[session.channelId] = session
   end
 
   local result = {
@@ -455,6 +573,21 @@ function Svc:activateSession(req, channel)
   if infOn then traceI(fmt("Services:activateSession(%s) | Access permitted", sessionId)) end
 
   return result;
+end
+
+function Svc:activateSession(req, channel)
+  local token = req.RequestHeader.AuthenticationToken
+  local session = self.sessions[token] or {}
+  local ok, result = pcall(self.activateSessionImpl, self, req, channel)
+  local secureChannelId = ""
+  if channel then secureChannelId = tostring(channel.channelId) end
+
+  if self.emitSessionActivated then
+    self:emitSessionActivated(req, session, ok, secureChannelId)
+  end
+
+  if not ok then error(result, 0) end
+  return result
 end
 
 function Svc:closeSession(req, channel)
@@ -498,14 +631,16 @@ function Svc:browse(req, channel)
   end
 
   local results = {}
+  -- Share subtype expansions within this request; later requests see model edits.
+  local subtypeCache = {}
   for _,n in pairs(req.NodesToBrowse) do
     local result = {
       ContinuationPoint = nil,
       References = {}
     }
 
-    if infOn then
-      traceI(fmt("Services:browse(ch:%s) | NodeID='%s', BrowseDirection=%s, ReferenceID='%s', IncludeSubtypes=%s",
+    if dbgOn then
+      traceD(fmt("Services:browse(ch:%s) | NodeID='%s', BrowseDirection=%s, ReferenceID='%s', IncludeSubtypes=%s",
       sessionId, n.NodeId, n.BrowseDirection, n.ReferenceTypeId,n.IncludeSubtypes))
     end
 
@@ -518,7 +653,7 @@ function Svc:browse(req, channel)
 
       local node = self.nodeset[n.NodeId]
       if node == nil then
-        if errOn then traceE(fmt("Services:browse(%s) | Unknown node ID '%s'", sessionId, n.NodeId)) end
+        if dbgOn then traceD(fmt("Services:browse(%s) | Unknown node ID '%s'", sessionId, n.NodeId)) end
         result.StatusCode = BadNodeIdUnknown
         break
       end
@@ -531,11 +666,17 @@ function Svc:browse(req, channel)
         break
       end
 
-      local refTypes = {}
+      local refTypes
       if n.IncludeSubtypes == true then
-        if dbgOn then traceD(fmt("Services:browse(%s) | Collecting subtypes of refererence", sessionId)) end
-        self.nodeset:getSubtypes(refNode, refTypes)
+        refTypes = subtypeCache[n.ReferenceTypeId]
+        if refTypes == nil then
+          refTypes = {}
+          if dbgOn then traceD(fmt("Services:browse(%s) | Collecting subtypes of reference", sessionId)) end
+          self.nodeset:getSubtypes(refNode, refTypes)
+          subtypeCache[n.ReferenceTypeId] = refTypes
+        end
       else
+        refTypes = {}
         refTypes[n.ReferenceTypeId] = 1
       end
 
@@ -604,7 +745,7 @@ function Svc:browse(req, channel)
 
     tins(results, result)
   end
-  if dbgOn then traceD(fmt("Services:browse(%s) | done", sessionId)) end
+  if infOn then traceI(fmt("Services:browse(%s) | %d results", sessionId, #results)) end
   return {Results=results}
 end
 
@@ -671,15 +812,25 @@ function Svc:readValue(r)
   if node == nil then
     return {StatusCode = BadNodeIdUnknown}
   end
+  local range, code = numericRange.parse(r.IndexRange)
+  if code ~= Good then
+    return {StatusCode = code}
+  end
   local val
   if r.AttributeId == AttributeId.Value and
       node.Attrs.NodeClass == const.NodeClass.Variable and node.Attrs.NodeCallback then
-    val = node.Attrs.NodeCallback(r.NodeId)
+    val = node.Attrs.NodeCallback(r.NodeId, nil, range)
     if not tools.dataValueValid(val) then
       val = {StatusCode = BadInternalError}
     end
   else
     val = node:getDataValue(r.AttributeId)
+    if range and val.Type ~= nil then
+      val, code = numericRange.apply(range, val)
+      if not val then
+        return {StatusCode = code}
+      end
+    end
   end
   if val.StatusCode == nil then
     val.StatusCode = Good
@@ -735,38 +886,31 @@ function Svc:writeNode(val)
     if dbgOn then traceD(fmt("Services:Write | node '%s' not found", nodeId)) end
     error(BadNodeIdUnknown)
   end
-
-  if dbgOn then traceD(fmt("Services:Write | updating attribute '%d' of node '%s' ", attributeId, nodeId)) end
-  if attributeId == AttributeId.Value and n.Attrs.NodeCallback then
-    if dbgOn then traceD(fmt("Services:Write | writing value node '%s' to custom source", attributeId, nodeId)) end
-    local callbackOk, callbackValue =
-      pcall(n.Attrs.NodeCallback, nodeId, tools.copy(value))
-    local storedValue
-    local result
-
-    if callbackOk and callbackValue == nil then
-      storedValue = tools.copy(value)
-      storedValue.StatusCode = Good
-      result = Good
-    elseif callbackOk and tools.dataValueValid(callbackValue) then
-      storedValue = tools.copy(callbackValue)
-      if storedValue.StatusCode == nil then
-        storedValue.StatusCode = Good
-      end
-      result = storedValue.StatusCode
-    else
-      result = not callbackOk and type(callbackValue) == "number" and
-        callbackValue or BadInternalError
-      storedValue = tools.copy(value)
-      storedValue.StatusCode = result
-    end
-
-    n.Attrs[attributeId] = storedValue
-    return n, result, storedValue, true
-  else
-    n.Attrs[attributeId] = value
-    return n, Good, value, false
+  local range, code = numericRange.parse(val.IndexRange)
+  if code ~= Good then
+    error(code)
   end
+
+  local callbackBacked = attributeId == AttributeId.Value and n.Attrs.NodeCallback
+  if dbgOn then traceD(fmt("Services:Write | updating attribute '%d' of node '%s' ", attributeId, nodeId)) end
+  if callbackBacked then
+    if dbgOn then traceD(fmt("Services:Write | writing value node '%s' to custom source", attributeId, nodeId)) end
+    n.Attrs.NodeCallback(nodeId, tools.copy(value), tools.copy(range))
+  end
+
+  if range then
+    local current = n:getDataValue(attributeId)
+    if current.Type == nil then
+      error(current.StatusCode or s.BadIndexRangeNoData)
+    end
+    value, code = numericRange.update(range, current, value)
+    if not value then
+      error(code)
+    end
+  end
+
+  n.Attrs[attributeId] = value
+  return n, Good, callbackBacked, true, range
 end
 
 function Svc:write(req, channel)
@@ -789,40 +933,42 @@ function Svc:write(req, channel)
   local staged = {}
   for index, val in ipairs(req.NodesToWrite) do
     if infOn then traceI(fmt("Services:Write(%s) | Writing '%s'", sessionId, val.NodeId)) end
-    local suc, node, code, storedValue, callbackBacked =
-      pcall(self.writeNode, self, val)
+    local operation = {
+      Index = index,
+      NodeId = val.NodeId,
+      AttributeId = val.AttributeId,
+      IndexRange = val.IndexRange,
+      OldValue = tools.variant.null(),
+      NewValue = val.Value,
+    }
+    staged[index] = operation
+    local suc, node, code, callbackBacked, dirty, range = pcall(self.writeNode, self, val)
     if suc then
       results[index] = code
-      dirtyNodes[#dirtyNodes + 1] = node
-      staged[#staged + 1] = {
-        Index = index,
-        NodeId = val.NodeId,
-        AttributeId = val.AttributeId,
-        Value = storedValue,
-        CallbackBacked = callbackBacked,
-      }
+      operation.Node = node
+      operation.CallbackBacked = callbackBacked
+      operation.Range = range
+      if dirty then
+        dirtyNodes[#dirtyNodes + 1] = node
+      end
     else
       results[index] = type(node) == "number" and node or BadInternalError
     end
     if dbgOn then traceD(fmt("Services:Write(%s) | '%s' result '%s'", sessionId, val.NodeId, results[index])) end
   end
 
+  local saved = true
   if #dirtyNodes > 0 then
-    local saved, saveError = pcall(self.nodeset.saveNodes, self.nodeset, dirtyNodes)
+    local saveError
+    saved, saveError = pcall(self.nodeset.saveNodes, self.nodeset, dirtyNodes)
     if not saved then
       saveError = type(saveError) == "number" and saveError or BadInternalError
       for _, operation in ipairs(staged) do
-        if not operation.CallbackBacked then
+        if operation.Node and not operation.CallbackBacked then
           results[operation.Index] = saveError
         end
       end
     else
-      for _, operation in ipairs(staged) do
-        if results[operation.Index] == Good then
-          self:callWriteHook(
-            operation.NodeId, operation.AttributeId, operation.Value)
-        end
-      end
       if dbgOn then
         traceD(fmt("Services:Write(%s) | published %d dirty nodes",
           sessionId, #dirtyNodes))
@@ -830,306 +976,18 @@ function Svc:write(req, channel)
     end
   end
 
-  return {Results=results}
-end
-
-local function setCommonAttributes(node, nodeAttrs)
-  node.Attrs.DisplayName = nodeAttrs.NodeAttributes.Body.DisplayName
-  node.Attrs.Description = nodeAttrs.NodeAttributes.Body.Description
-  node.Attrs.WriteMask = nodeAttrs.NodeAttributes.Body.WriteMask
-  node.Attrs.UserWriteMask = nodeAttrs.NodeAttributes.Body.UserWriteMask
-end
-
-local function setVariableAttributes(node, allAttrs)
-  setCommonAttributes(node, allAttrs)
-  local nodeAttrs = allAttrs.NodeAttributes.Body
-  node.Attrs.AccessLevel = nodeAttrs.AccessLevel
-  if nodeAttrs.AccessLevel ~= nil then
-    node.Attrs.UserAccessLevel = nodeAttrs.UserAccessLevel
-  end
-  if nodeAttrs.MinimumSamplingInterval ~= nil then
-    node.Attrs.MinimumSamplingInterval = nodeAttrs.MinimumSamplingInterval
-  end
-  node.Attrs.Rank = nodeAttrs.ValueRank
-  node.Attrs.Historizing = nodeAttrs.Historizing
-end
-
--- Create Object node attributes from new object parameters
-local function setObjectAttributes(node, nodeAttrs)
-  setCommonAttributes(node, nodeAttrs)
-  if nodeAttrs.EventNotifier then
-    node.Attrs.EventNotifier = nodeAttrs.EventNotifier
-  end
-end
-
-function Svc:addNode(node)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-  local infOn = self.trace.infOn
-  if dbgOn then traceD("Services:addNode |") end
-
-  local editor = self.model:edit()
-
-  local parent = editor:findNode(node.ParentNodeId)
-  if not parent then
-    if errOn then traceE(fmt("Services:addNode | Parent node '%s' not found", node.ParentNodeId)) end
-    error(BadParentNodeIdInvalid)
-  end
-
-  local typeDefinition
-  if node.TypeDefinition then
-    typeDefinition = editor:findNode(node.TypeDefinition)
-    local nodeClass = typeDefinition.Attrs.NodeClass
-    if not typeDefinition or (nodeClass ~= const.NodeClass.VariableType and nodeClass ~= const.NodeClass.ObjectType) then
-      if errOn then traceE(fmt("Services:addNode | Type definition node '%s' is not a variable type or object type", node.TypeDefinition)) end
-      error(BadTypeDefinitionInvalid)
+  for _, operation in ipairs(staged) do
+    if results[operation.Index] == Good and (saved or operation.CallbackBacked) then
+      self:callWriteHook(operation.NodeId, operation.AttributeId, operation.NewValue, operation.Range)
     end
   end
 
-  local refType = editor:findNode(node.ReferenceTypeId)
-  if not refType or refType.Attrs.NodeClass ~= const.NodeClass.ReferenceType then
-    if errOn then traceE(fmt("Services:addNode | Reference type node '%s' not found", node.ReferenceTypeId)) end
-    error(BadReferenceTypeIdInvalid)
-  end
-
-  local newNode
-  if node.NodeClass == const.NodeClass.Variable then
-    if infOn then traceI("Services:addNode | Adding new variable node.") end
-    local initialValue = node.NodeAttributes.Body.Value
-    if tools.dataValueValid(initialValue) and initialValue.StatusCode == nil then
-      initialValue.StatusCode = Good
-    end
-    if type(initialValue) == "table" and initialValue.Type ~= nil and
-       initialValue.IsArray == nil then
-      initialValue.IsArray = false
-    end
-    newNode = parent:addVariable(node.BrowseName, initialValue, typeDefinition, node.RequestedNewNodeId, refType)
-    setVariableAttributes(newNode, node)
-  elseif node.NodeClass == const.NodeClass.Object then
-    if infOn then traceI("Services:addNode | Adding new object.") end
-    newNode = parent:addObject(node.BrowseName, node.TypeDefinition, node.RequestedNewNodeId, node.ReferenceTypeId)
-    setObjectAttributes(newNode, node)
-  else
-    error(BadNodeClassInvalid)
-  end
-
-  editor.Nodes:saveNodes({newNode.Node})
-  editor:save()
-
-  if infOn then traceI(fmt("Services:addNode | new node '%s' added", newNode.Attrs.NodeId)) end
-
-  return newNode.Attrs.NodeId
-end
-
-function Svc:addNodes(req, channel)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-  local infOn = self.trace.infOn
-  if dbgOn then traceD("Services:addNode |") end
-
-  local session = self:checkSession(req, channel)
-  local sessionId = session.sessionId
-
-  if req.NodesToAdd == nil or req.NodesToAdd[1] == nil then
-    if infOn then traceD(fmt("Services:addNodes(%s) | Nothing to do", sessionId)) end
-    error(BadNothingToDo)
-  end
-
-
-  local results = {}
-  for _, node in ipairs(req.NodesToAdd) do
-    local suc, result = pcall(self.addNode, self, node)
-    if suc == true then
-      if infOn then traceD(fmt("Services:addNodes(%s) | Added node id '%s'", sessionId, result)) end
-      tins(results, {StatusCode=Good, AddedNodeId=result})
-    else
-      if errOn then traceD(fmt("Services:addNodes(%s) | Error adding node %s", sessionId, result)) end
-      tins(results, {StatusCode=result, AddedNodeId="i=0"})
+  for _, operation in ipairs(staged) do
+    if self.emitWriteAudit then
+      self:emitWriteAudit(req, session, operation, results[operation.Index])
     end
   end
 
-  return {Results=results}
-end
-
-function Svc:deleteNode(item)
-  local editor = self.model:edit()
-  editor.Nodes:deleteNode(item.NodeId, item.DeleteTargetReferences)
-  editor:save()
-end
-
-function Svc:deleteNodes(req, channel)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-  local infOn = self.trace.infOn
-  local session = self:checkSession(req, channel)
-  local sessionId = session.sessionId
-
-  if req.NodesToDelete == nil or req.NodesToDelete[1] == nil then
-    if infOn then traceD(fmt("Services:deleteNodes(%s) | Nothing to do", sessionId)) end
-    error(BadNothingToDo)
-  end
-
-  local results = {}
-  for _, item in ipairs(req.NodesToDelete) do
-    local success, result = pcall(self.deleteNode, self, item)
-    if success then
-      if dbgOn then traceD(fmt("Services:deleteNodes(%s) | Deleted node '%s'", sessionId, item.NodeId)) end
-      tins(results, Good)
-    else
-      if errOn then traceE(fmt("Services:deleteNodes(%s) | Failed to delete node '%s': %s", sessionId, item.NodeId, result)) end
-      tins(results, result)
-    end
-  end
-
-  return {Results=results}
-end
-
-function Svc:createSubscription(req, channel)
-  local infOn = self.trace.infOn
-  if infOn then traceI("Services:createSubscription |") end
-
-  local session = self:checkSession(req, channel)
-  return self:getSubscriptionManager():createSubscription(session, req)
-end
-
-function Svc:getSubscriptionManager()
-  if not self.subscriptions then
-    self.subscriptions = require("opcua.subscriptions.init").new(self, self.config)
-    self.subscriptions:start()
-  end
-  return self.subscriptions
-end
-
-function Svc:modifySubscription(req, channel)
-  return self:getSubscriptionManager():modifySubscription(self:checkSession(req, channel), req)
-end
-
-function Svc:deleteSubscriptions(req, channel)
-  return self:getSubscriptionManager():deleteSubscriptions(self:checkSession(req, channel), req.SubscriptionIds)
-end
-
-function Svc:setPublishingMode(req, channel)
-  return self:getSubscriptionManager():setPublishingMode(self:checkSession(req, channel), req)
-end
-
-function Svc:createMonitoredItems(req, channel)
-  return self:getSubscriptionManager():createMonitoredItems(self:checkSession(req, channel), req)
-end
-
-function Svc:modifyMonitoredItems(req, channel)
-  return self:getSubscriptionManager():modifyMonitoredItems(self:checkSession(req, channel), req)
-end
-
-function Svc:setMonitoringMode(req, channel)
-  return self:getSubscriptionManager():setMonitoringMode(self:checkSession(req, channel), req)
-end
-
-function Svc:deleteMonitoredItems(req, channel)
-  return self:getSubscriptionManager():deleteMonitoredItems(self:checkSession(req, channel), req)
-end
-
-function Svc:publish(req, channel, respond)
-  return self:getSubscriptionManager():publish(self:checkSession(req, channel), req, respond, channel)
-end
-
-function Svc:republish(req, channel)
-  return self:getSubscriptionManager():republish(self:checkSession(req, channel), req)
-end
-
-function Svc:callMethod(method)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-  if dbgOn then traceD("Services:callMethod |") end
-
-  local response = {
-    StatusCode = Good,
-    InputArgumentResults = {},
-    InputArgumentDiagnosticInfos = {},
-    OutputArguments = nil
-  }
-
-  local browser = self.model:browse()
-  local objectNode = browser:getNode(method.ObjectId)
-  if objectNode.Attrs.NodeClass ~= const.NodeClass.Object then
-    if errOn then traceE(fmt("Services:callMethod | ObjectId '%s' is not an object", method.ObjectId)) end
-    response.StatusCode = BadNodeIdInvalid
-    return response
-  end
-
-  local methodNode = browser:getNode(method.MethodId)
-  if methodNode.Attrs.NodeClass ~= const.NodeClass.Method then
-    if errOn then traceE(fmt("Services:callMethod | MethodId '%s' is not a method", method.MethodId)) end
-    response.StatusCode = s.BadMethodInvalid
-    return response
-  end
-
-  local inputArgumentsNode = methodNode:path("InputArguments")
-  if inputArgumentsNode.Attrs.NodeClass ~= const.NodeClass.Variable then
-    if errOn then traceE(fmt("Services:callMethod | InputArguments[1].NodeId '%s' is not a variable", method.InputArguments[1].NodeId)) end
-    response.StatusCode = BadNodeIdInvalid
-    return response
-  end
-
-  local func = methodNode.Attrs.NodeCallback
-  if func == nil then
-    if errOn then traceE(fmt("Services:callMethod | Node callback is nil")) end
-    response.StatusCode = BadInternalError
-    return response
-  end
-
-  local inputArgsDef = inputArgumentsNode.Attrs.Value.Value
-  if #method.InputArguments < #inputArgsDef then
-    if errOn then traceE(fmt("Services:callMethod | InputArguments count mismatch")) end
-    response.StatusCode = s.BadArgumentsMissing
-    return response
-  end
-
-  if #method.InputArguments > #inputArgsDef then
-    if errOn then traceE(fmt("Services:callMethod | InputArguments count mismatch")) end
-    response.StatusCode = s.BadTooManyArguments
-    return response
-  end
-
-  for idx, field in ipairs(inputArgsDef) do
-    local inputArgument = method.InputArguments[idx]
-    if field.Body.DataType ~= string.format("i=%s", inputArgument.Type) then
-      if errOn then traceE(fmt("Services:callMethod | InputArguments[%d].DataType '%s' is not a %s", idx, inputArgument.Type, field.DataType)) end
-      response.StatusCode = BadInvalidArgument
-      response.InputArgumentResults[idx] = BadInvalidArgument
-    else
-      response.InputArgumentResults[idx] = Good
-    end
-  end
-
-  if response.StatusCode ~= Good then
-    return response
-  end
-
-  local ok, result = pcall(func, method.ObjectId, method.MethodId, method.InputArguments)
-  if ok then
-    response.OutputArguments = result
-    if dbgOn then traceD(fmt("Services:callMethod | Node callback result: %s", result)) end
-  else
-    if errOn then traceE(fmt("Services:callMethod | Node callback failed: %s", result)) end
-    response.StatusCode = result
-  end
-
-  if errOn then traceD(fmt("Services:callMethod | Result: %s", response)) end
-
-  return response
-end
-
-function Svc:call(req, channel)
-  local dbgOn = self.trace.dbgOn
-  if dbgOn then traceI("Services:call |") end
-
-  self:checkSession(req, channel)
-
-  local results = {}
-  for _, method in ipairs(req.MethodsToCall) do
-    local response = self:callMethod(method)
-    tins(results, response)
-  end
   return {Results=results}
 end
 
@@ -1167,39 +1025,18 @@ function Svc:addWriteHook(nodeId, func)
   return self.nextHookId
 end
 
-function Svc:setWriteHook(nodeId, func)
-  local dbgOn = self.trace.dbgOn
-  if dbgOn then traceD(fmt("Setting write hook for node '%s'", nodeId)) end
-  if type(func) ~= "function" then
-    error(BadInvalidArgument)
-  end
-
-  local nodeHooks = self.hooks[nodeId]
-  if nodeHooks and nodeHooks.compatibilityId then
-    self:removeWriteHook(nodeId, nodeHooks.compatibilityId)
-  end
-
-  local id = self:addWriteHook(nodeId, func)
-  self.hooks[nodeId].compatibilityId = id
-  if dbgOn then traceD(fmt("Write hook for nodeId '%s' was set", nodeId)) end
-  return id
-end
-
 function Svc:removeWriteHook(nodeId, id)
   local hooks = self.hooks[nodeId]
   if not hooks or not hooks.listeners then
     return
   end
   hooks.listeners[id] = nil
-  if hooks.compatibilityId == id then
-    hooks.compatibilityId = nil
-  end
   if next(hooks.listeners) == nil then
     self.hooks[nodeId] = nil
   end
 end
 
-function Svc:callWriteHook(nodeId, attributeId, value)
+function Svc:callWriteHook(nodeId, attributeId, value, range)
   local hooks = self.hooks[nodeId]
   if not hooks then
     return
@@ -1211,7 +1048,7 @@ function Svc:callWriteHook(nodeId, attributeId, value)
   if dbgOn then traceD(fmt("Services:Write | calling write hook for node '%s'", nodeId)) end
   -- IMO failing of a hook should not be a fatal error
   local function call(func)
-    local ok, err = pcall(func, nodeId, attributeId, tools.copy(value))
+    local ok, err = pcall(func, nodeId, attributeId, tools.copy(value), tools.copy(range))
     if not ok and errOn then traceE(fmt("Services:Write | write hook for node '%s' failed: %s", nodeId, err)) end
   end
   for _, func in pairs(hooks.listeners) do
@@ -1325,9 +1162,10 @@ function Svc:startSessionCleanup()
 end
 
 function Svc:shutdown()
-  if self.subscriptions then
-    self.subscriptions:shutdown()
+  if self.extShutdown then
+    self:extShutdown()
   end
+
   local timer = self.sessionTimer
   self.sessionTimer = nil
   if timer then
@@ -1335,6 +1173,12 @@ function Svc:shutdown()
   end
 end
 
+local extensionLoaded, extendServices = pcall(require, "opcua.services_ext")
+if extensionLoaded then
+  extendServices(Svc)
+elseif not tostring(extendServices):find("module 'opcua.services_ext' not found:", 1, true) then
+  error(extendServices, 0)
+end
 
 local function newServices(config, model)
   assert(config ~= nil, "no config")

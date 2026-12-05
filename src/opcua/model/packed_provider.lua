@@ -1,11 +1,11 @@
 local native = require("opcua_ns0")
-local exporter = require("opcua.model.export_packed")
 
 local function open(source)
   return native.open(source)
 end
 
 local function pack(model, namespaceURIs)
+  local exporter = require("opcua.model.export_packed")
   local chunks = {}
   exporter(model, function(chunk)
     chunks[#chunks + 1] = chunk

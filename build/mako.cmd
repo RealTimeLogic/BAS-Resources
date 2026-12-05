@@ -1,4 +1,5 @@
 @echo off
+setlocal
 
 pushd "%~dp0" || exit /b 1
 
@@ -25,28 +26,17 @@ cd MakoBuild || goto BuildFailed
 xcopy ..\..\src\core . /eq || goto BuildFailed
 xcopy ..\..\src\mako . /eq || goto BuildFailed
 
-if defined BA_ENABLE_LUA_OPCUA (
-   if "%BA_ENABLE_LUA_OPCUA%" == "1" (
-      goto YesOPCUA
-   ) else (
-      goto NoOPCUA
-   )
-) else (
-   choice /C YN /M "Do you want to include OPC-UA "
-   if errorlevel 2 goto NoOPCUA
-   if errorlevel 1 goto YesOPCUA
-)
-
-:YesOPCUA
-echo Including OPC-UA.
-xcopy ..\..\src\opcua .lua\opcua\ /eq || goto BuildFailed
-goto ContinueAfterOPCUA
+if defined BA_ENABLE_LUA_OPCUA goto PackageOPCUA
+set "BA_ENABLE_LUA_OPCUA=1"
+choice /C YN /M "Do you want to include OPC-UA "
+if errorlevel 2 goto NoOPCUA
+goto PackageOPCUA
 
 :NoOPCUA
-echo OPC-UA inclusion skipped.
-goto ContinueAfterOPCUA
+set "BA_ENABLE_LUA_OPCUA=0"
+:PackageOPCUA
+call "%~dp0copy-opcua.cmd" "%BA_ENABLE_LUA_OPCUA%" || goto BuildFailed
 
-:ContinueAfterOPCUA
 for %%i in (.lua\acme\runtime.lua .lua\acme\dns.lua .lua\acme\http.lua .lua\acme\_server.lua) do (
    if not exist "%%i" (
       echo Required ACME module %%i was not packaged.
@@ -95,8 +85,7 @@ if /i "%userResponse%"=="y" (
 )
 
 echo Creating the zip file
-zip -D -q -u -r -9 ../mako.zip .
-if ERRORLEVEL 1 goto BuildFailed
+call "%~dp0resource-zip.cmd" "../mako.zip" no || goto BuildFailed
 cd ..
 echo Created %~dp0mako.zip
 popd

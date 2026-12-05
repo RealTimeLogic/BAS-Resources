@@ -43,13 +43,6 @@ function S:run()
 
 end
 
-if ba then
-  function S:createHttpDirectory()
-    local binaryServer = require("opcua.binary.server_connection_http").new(self.config, self.services, self.model)
-    return binaryServer
-  end
-end
-
 function S:shutdown()
   self.services:shutdown()
   if self.serverSock then
@@ -125,20 +118,8 @@ function S:write(params)
   return self.services:write(params)
 end
 
-function S:addNodes(params)
-  return self.services:addNodes(params)
-end
-
-function S:deleteNodes(params)
-  return self.services:deleteNodes(params)
-end
-
 function S:setValueCallback(nodeId, callback)
   return self.services:setValueCallback(nodeId, callback)
-end
-
-function S:setWriteHook(nodeId, callback)
-  return self.services:setWriteHook(nodeId, callback)
 end
 
 function S:addWriteHook(nodeId, callback)
@@ -158,8 +139,12 @@ function S:createNamespace(namespaceUri)
   return self.model:createNamespace(namespaceUri)
 end
 
-function S:exportXmlModels(output, namespaceURIs)
-  return self.model:exportXml(output, namespaceURIs)
+-- The minimal distribution omits server APIs that require full-profile modules.
+local extensionLoaded, extendServer = pcall(require, "opcua.server_ext")
+if extensionLoaded then
+  extendServer(S)
+elseif not tostring(extendServer):find("module 'opcua.server_ext' not found:", 1, true) then
+  error(extendServer, 0)
 end
 
 function S.new(config, model)
@@ -195,7 +180,7 @@ function S.new(config, model)
   if infOn then traceI("Creating model") end
   if model == nil then
     if infOn then traceI("Loading OPCUA Model module") end
-    local modelImport = require("opcua.model.import")
+    local modelImport = require("opcua.model.init")
     if infOn then traceI("Loading base model") end
     model = modelImport.getBaseModel(config)
     if infOn then traceI("Base model loaded") end

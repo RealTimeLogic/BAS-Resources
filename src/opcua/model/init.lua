@@ -8,81 +8,6 @@ local READ_SIZE = 4096
 
 local Model <const> = {}
 
-Model.loadXml = function(self, ...)
-  local provider = self.Nodes.provider
-  local encodeValues = provider.encodeValues
-
-  -- XML values are static model data and may be much larger than the fixed
-  -- runtime DataValue buffer. Keep them raw during import. Later writes still
-  -- use the provider's normal binary encoding.
-  provider.encodeValues = false
-  local result = table.pack(pcall(
-    require("opcua.model.load_xml"), self, ...))
-  provider.encodeValues = encodeValues
-
-  if not result[1] then
-    error(result[2], 0)
-  end
-  return table.unpack(result, 2, result.n)
-end
-
-local function createOutput(output)
-  if type(output) == "function" then
-    return output
-  end
-
-  local file = output
-  local owned = false
-  if type(output) == "string" then
-    local err
-    file, err = io.open(output, "wb")
-    if not file then
-      error("could not open output file '" .. output .. "': " ..
-        tostring(err), 0)
-    end
-    owned = true
-  elseif io.type(output) ~= "file" then
-    error("output must be a filename, file handle, or function", 0)
-  end
-
-  local function write(chunk)
-    local result, err = file:write(chunk)
-    if result == nil then
-      error(err or "could not write output", 0)
-    end
-  end
-  return write, owned and file or nil
-end
-
-local function exportModel(self, exporter, output, namespaceURIs)
-  local write, ownedFile = createOutput(output)
-  local result = table.pack(pcall(
-    exporter, self, write, namespaceURIs))
-
-  if ownedFile then
-    local closed, closeError = ownedFile:close()
-    if result[1] and not closed then
-      result = table.pack(false,
-        closeError or "could not close output file")
-    end
-  end
-
-  if not result[1] then
-    error(result[2], 0)
-  end
-  return table.unpack(result, 2, result.n)
-end
-
-function Model:exportXml(output, namespaceURIs)
-  return exportModel(
-    self, require("opcua.model.export_xml"), output, namespaceURIs)
-end
-
-function Model:exportPacked(output, namespaceURIs)
-  return exportModel(
-    self, require("opcua.model.export_packed"), output, namespaceURIs)
-end
-
 function Model:loadPacked(source)
   local provider = require("opcua.model.packed_provider").open(source)
   self.Nodes:addReadonlyProvider(provider)
@@ -122,22 +47,6 @@ function Model:createBinaryDecoder(bta)
 
   return require("opcua.model.encoding").CreateDecoder(
     self, serializer, "Binary")
-end
-
-function Model:createJsonEncoder(bta)
-  local encoder = require("opcua.json.encoder")
-  local serializer = encoder.new(bta)
-
-  return require("opcua.model.encoding").CreateEncoder(
-    self, serializer, "Json")
-end
-
-function Model:createJsonDecoder(bta)
-  local decoder = require("opcua.json.decoder")
-  local serializer = decoder.new(bta)
-
-  return require("opcua.model.encoding").CreateDecoder(
-    self, serializer, "Json")
 end
 
 function Model:commit()
@@ -212,7 +121,7 @@ local function loadStream(self, source, modelName)
       chunks[#chunks + 1] = chunk
     end
     return self:loadPacked(table.concat(chunks))
-  elseif format == "xml" then
+  elseif format == "xml" and self.loadXml ~= nil then
     local initial = table.concat(chunks)
     return self:loadXml(function()
       if initial ~= nil then
@@ -231,7 +140,7 @@ local function loadUrl(self, path)
   local ok, httpc = pcall(require, "httpc")
   if ok then
     local source = httpc.create()
-    local _, err = source:request{url=path, method="GET"}
+    local _, err = source:request({url=path, method="GET"})
     if err then
       error(err)
     end
@@ -323,6 +232,13 @@ function Model:createNamespace(namespaceUri)
     Version = "1.0.0",
   }
   return index
+end
+
+local extensionLoaded, extendModel = pcall(require, "opcua.model.init_ext")
+if extensionLoaded then
+  extendModel(Model)
+elseif not tostring(extendModel):find("module 'opcua.model.init_ext' not found:", 1, true) then
+  error(extendModel, 0)
 end
 
 local function createModel(config)

@@ -32,7 +32,7 @@ function socket.secure(shark)
    sharkssl=shark or G.ba.sharkclient()
 end
 
-local tinsert, tremove, tconcat, sgmatch, sfind, fmt,type,ipairs = table.insert, table.remove, table.concat, string.gmatch, string.find, string.format,type,ipairs
+local tinsert,tconcat,type,ipairs=table.insert,table.concat,type,ipairs
 
 
 local _ENV={}

@@ -27,9 +27,11 @@ end
 local function certificateExpiry(pem)
    local body=type(pem) == "string" and pem:match("%-%-%-%-%-BEGIN CERTIFICATE%-%-%-%-%-%s*(.-)%s*%-%-%-%-%-END CERTIFICATE%-%-%-%-%-")
    if not body then return end
-   local ok,info=pcall(ba.parsecert,ba.b64decode((body:gsub("%s",""))))
-   local expires=ok and info and ba.parsecerttime(info.tzto)
-   return expires and expires ~= 0 and expires or nil,ok and info and ba.parsecerttime(info.tzfrom)
+   local der=ba.b64decode((body:gsub("%s","")))
+   local info=der and ba.parsecert(der)
+   if not info then return end
+   local expires=ba.parsecerttime(info.tzto)
+   return expires ~= 0 and expires or nil,ba.parsecerttime(info.tzfrom)
 end
 
 -- Keep account identities with registration, outside the certificate cache.
@@ -99,7 +101,7 @@ function M.createManager(options)
    local renewAllowed=options.renewAllowed
    local deps=options.dependencies or {}
    local run=deps.run or function(action) ba.thread.run(action) end
-   local timerFactory=deps.timer or function(action) return ba.timer(action) end
+   local timerFactory=deps.timer or ba.timer
    local now,random=deps.now or os.time,deps.random or math.random
    local retryFirst,retryMax=deps.renewRetryDelay or 30,deps.renewRetryMaxDelay or 300
    local basePath=options.path or "acme"
@@ -630,7 +632,7 @@ function M.create(options)
    local reverse=not private and dnsConfig.reverse == true
    local notify=options.notify
    local deps=options.dependencies or {}
-   local timerFactory=deps.timer or function(action) return ba.timer(action) end
+   local timerFactory=deps.timer or ba.timer
    local retryFirst,retryMax=deps.retryDelay or 30000,deps.retryMaxDelay or 300000
    local engine,err=require"acme/engine".create{tpm=options.tpm,dependencies=options.engineDependencies}
    if not engine then return nil,err end

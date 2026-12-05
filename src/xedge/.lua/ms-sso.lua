@@ -118,8 +118,7 @@ end
 local function decodeToken(self,token)
    local encoded=type(token) == "string" and token:match"^([^.]+)%." or nil
    local decoded=encoded and ba.b64decode(encoded)
-   local parsed,header=pcall(jdecode,decoded)
-   header=parsed and header or nil
+   local header=decoded and jdecode(decoded)
    if not header or header.alg ~= "RS256" or type(header.kid) ~= "string" then
       return nil,"Unsupported ID token header"
    end
@@ -222,9 +221,7 @@ local function completeLogin(self,cmd)
       redirect_uri=self.openidT.redirect_uri,grant_type="authorization_code",
       code_verifier=tx.verifier
    })
-   local parsed,rsp
-   if type(data) == "string" then parsed,rsp=pcall(jdecode,data) end
-   rsp=parsed and rsp or nil
+   local rsp=type(data) == "string" and jdecode(data)
    if status ~= 200 or not rsp or type(rsp.id_token) ~= "string" then
       local codes=rsp and rsp.error_codes
       notifyCredentialError(self,codes)

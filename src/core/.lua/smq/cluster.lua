@@ -1,4 +1,4 @@
---SMQ Cluster Manager. Copyright Real Time Logic.
+--SMQ Cluster Manager. Copyright Real Time Logic 2026.
 
 local ba=ba
 local sn2h=ba.socket.n2h
@@ -206,7 +206,6 @@ local function managePubSrv(_ENV,data)
 end
 
 local function manageUnsubscribe(_ENV,data)
-   local ltidT = cenv.ltidT
    local rtid=sn2h(4,data,8)
    local ltid=rtidT[rtid]
    if not ltid then return cenv.mtl._protocolerror end
@@ -252,7 +251,6 @@ local function onstatus(cenv,sock,up,id)
       local connenv = cenv.conT[sock]
       if connenv then
 	 cenv.conT[sock]=nil
-	 local ltidT = cenv.ltidT
 	 -- loop tids for topics and ephemeral tids
 	 for rtid,ltid in pairs(connenv.rtidT) do
 	    ltidTRemove(cenv,ltid,sock)

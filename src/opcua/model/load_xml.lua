@@ -319,10 +319,6 @@ local FieldParser = {
       end
     end
 
-    if attribs.Name == "Value" and attribs.DataType == nil then
-      attribs.DataType = "DataValue"
-    end
-
     local field = {
       Name = attribs.Name,
       DataType = GetDatatype(attribs.DataType or "Variant",self.Model.Aliases),
@@ -828,7 +824,12 @@ local NodeParser = {
         node.Attrs[AttributeId.MinimumSamplingInterval] = tonumber(attribs.MinimumSamplingInterval)
       end
     elseif self.NodeClass == NodeClass.Object then
-      node.Attrs[AttributeId.EventNotifier] = 0
+      node.Attrs[AttributeId.EventNotifier] =
+        tonumber(attribs.EventNotifier) or 0
+    elseif self.NodeClass == NodeClass.View then
+      node.Attrs[AttributeId.ContainsNoLoops] = attribs.ContainsNoLoops == "true"
+      node.Attrs[AttributeId.EventNotifier] =
+        tonumber(attribs.EventNotifier) or 0
     elseif self.NodeClass == NodeClass.ReferenceType then
       node.Attrs[AttributeId.IsAbstract] = isAbstract
       node.Attrs[AttributeId.Symmetric] = attribs.Symmetric == "true"

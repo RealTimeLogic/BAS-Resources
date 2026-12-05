@@ -1,4 +1,4 @@
-local compat = require "opcua.compat"
+local compat = require("opcua.compat")
 local n = require("opcua.node_id")
 local tools = require("opcua.tools")
 local const = require("opcua.const")
@@ -484,6 +484,9 @@ function enc:diagnosticInfo(v)
 end
 
 function enc:extensionObject(v, encoder)
+  if not tools.extensionObjectValid(v) then
+    error(BadEncodingError)
+  end
   self:beginObject()
 
   local extObject

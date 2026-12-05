@@ -14,13 +14,33 @@ local VariantType = const.VariantType
 local fmt = string.format
 local tins = table.insert
 
-local function exportNamespaceUris(self, output, context)
+local function sortedKeys(values)
+  local keys = {}
+  for key in pairs(values) do keys[#keys + 1] = key end
+  table.sort(keys)
+  return keys
+end
+
+local function xmlText(text)
+  if text == nil then
+    return ""
+  end
+  text = string.gsub(text, "&", "&amp;")
+  text = string.gsub(text, "<", "&lt;")
+  text = string.gsub(text, ">", "&gt;")
+  text = string.gsub(text, '"', "&quot;")
+  text = string.gsub(text, "'", "&apos;")
+  return text
+end
+
+local function exportNamespaceUris(_, output, context)
+  local uris = {}
+  for _, namespace in pairs(context.namespaces) do
+    if namespace.Index > 0 then uris[namespace.Index] = namespace.NamespaceUri end
+  end
   output('  <NamespaceUris>\n')
-  for index = 0,#self.Namespaces do
-    local nsUri = self.Namespaces[index].NamespaceUri
-    if context.namespaces[nsUri] then
-      output('    <NamespaceUri>'..nsUri..'</NamespaceUri>\n')
-    end
+  for _, uri in ipairs(uris) do
+    output('    <Uri>' .. xmlText(uri) .. '</Uri>\n')
   end
   output('  </NamespaceUris>\n')
 end
@@ -53,7 +73,8 @@ end
 
 local function exportAliases(self, output, context)
   output('  <Aliases>\n')
-  for alias, nid in pairs(self.Aliases) do
+  for _, alias in ipairs(sortedKeys(self.Aliases)) do
+    local nid = self.Aliases[alias]
     local id = changeNs(nid, context)
     if id then
       output(fmt('    <Alias Alias="%s">%s</Alias>\n', alias, id))
@@ -62,38 +83,17 @@ local function exportAliases(self, output, context)
   output('  </Aliases>\n')
 end
 
-local function getSortedModelUries(models)
-  local modelUries = {}
-  for modelUri in pairs(models) do
-    table.insert(modelUries, modelUri)
-  end
-  table.sort(modelUries)
-  return modelUries
-end
-
-local function xmlText(text)
-  if text == nil then
-    return ""
-  end
-  text = string.gsub(text, "&", "&amp;")
-  text = string.gsub(text, "<", "&lt;")
-  text = string.gsub(text, ">", "&gt;")
-  text = string.gsub(text, '"', "&quot;")
-  text = string.gsub(text, "'", "&apos;")
-  return text
-end
-
 local function browseName(name)
-  if name.ns ~= nil  and name.ns ~= 0 then
-    return xmlText(name.ns .. ":" .. name.Name)
+  if name.ns ~= nil and name.ns ~= 0 or name.Name:find(":", 1, true) then
+    return (name.ns or 0) .. ":" .. name.Name
   end
-  return xmlText(name.Name)
+  return name.Name
 end
 
 local function exportModels(self, output, context)
   output('  <Models>\n')
 
-  for _, modelUri in ipairs(getSortedModelUries(self.Models)) do
+  for _, modelUri in ipairs(sortedKeys(self.Models)) do
     if not context.namespaces[modelUri] then
       goto continue
     end
@@ -103,7 +103,7 @@ local function exportModels(self, output, context)
     output("\n")
 
     if model.RequiredModels then
-      for _, requiredUri in ipairs(getSortedModelUries(model.RequiredModels)) do
+      for _, requiredUri in ipairs(sortedKeys(model.RequiredModels)) do
         if requiredUri == nil then
           error("Model " .. modelUri .. " requires itself")
         end
@@ -183,8 +183,14 @@ local function exportVariantValue(_, output, value, type)
     error("unsupported value type: " .. type)
   end
 
-  if not value then
+  if value == nil then
     value = ""
+  elseif type == VariantType.Boolean then
+    value = tostring(value)
+  elseif type == VariantType.DateTime then
+    value = compat.datestring(value)
+  elseif type == VariantType.String then
+    value = xmlText(value)
   elseif type == VariantType.LocalizedText then
     local lv = value
     value = ""
@@ -450,13 +456,16 @@ local function exportXml(self, output, namespaceURIs)
   if namespaceURIs then
     local namespaces =
       exportUtils.selectedNamespaces(self, namespaceURIs)
-    for i, namespace in ipairs(namespaces) do
+    local nextIndex = 1
+    for _, namespace in ipairs(namespaces) do
+      local index = namespace.Index == 0 and 0 or nextIndex
       local ns = {
         NamespaceUri = namespace.NamespaceUri,
-        Index = i,
+        Index = index,
       }
       context.namespaces[namespace.NamespaceUri] = ns
-      context.namespaces[i] = ns
+      context.namespaces[index] = ns
+      if index ~= 0 then nextIndex = nextIndex + 1 end
     end
   else
     exportUtils.selectedNamespaces(self, nil)
@@ -474,7 +483,8 @@ local function exportXml(self, output, namespaceURIs)
   exportModels(self, output, context)
   exportAliases(self, output, context)
 
-  for nodeId,node in pairs(self.Nodes) do
+  for _, nodeId in ipairs(sortedKeys(self.Nodes)) do
+    local node = self.Nodes[nodeId]
     local nid = NodeId.fromString(nodeId)
     if context.nsIndexMap[nid.ns] then
       exportNode(self, output, context, nodeId, node)

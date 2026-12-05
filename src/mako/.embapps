@@ -4,7 +4,7 @@ local function appPath(app) return app.path or "" end
 local function appConfig(path,io)
    local name,prio,sprio=path,0,100
    if  io:stat".config" then
-      local ok,t=pcall(function() return io:dofile".config" end)
+      local ok,t=pcall(io.dofile,io,".config")
       if ok and "table" == type(t) then
 	 name = "string" == type(t.dirname) and t.dirname or ("string" == type(t.name) and t.name or name)
 	 prio=t.prio or 0

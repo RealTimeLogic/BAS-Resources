@@ -16,8 +16,8 @@ local ua = {
   newServer = function(config, model) return require("opcua.server").new(config, model) end,
   newClient = function(config, model) return require("opcua.client").new(config, model) end,
   newMqttClient = function(config, model) return require("opcua.pubsub.mqtt").newClient(config, model) end,
-  emptyModel = function(config) return require("opcua.model.import").createModel(config) end,
-  baseModel = function(config) return require("opcua.model.import").getBaseModel(config) end,
+  emptyModel = function(config) return require("opcua.model.init").createModel(config) end,
+  baseModel = function(config) return require("opcua.model.init").getBaseModel(config) end,
   clientConfig = function(config) return require("opcua.config").client(config) end,
   serverConfig = function(config) return require("opcua.config").server(config) end,
 
@@ -52,6 +52,8 @@ local ua = {
   MonitoringMode = const.MonitoringMode,
   DataChangeTrigger = const.DataChangeTrigger,
   DeadbandType = const.DeadbandType,
+  FilterOperator = const.FilterOperator,
+  EventNotifierType = const.EventNotifierType,
 
   VariableAttributesMask = const.VariableAttributesMask,
   ObjectAttributesMask = const.ObjectAttributesMask,
@@ -66,6 +68,7 @@ local ua = {
   newVariableParams = tools.newVariableParams,
   newFolderParams = tools.newFolderParams,
   createGuid = tools.createGuid,
+  newEventFilter = tools.newEventFilter,
   createAnonymousToken = tools.createAnonymousToken,
   createUsernameToken = tools.createUsernameToken,
   createX509Token = tools.createX509Token,

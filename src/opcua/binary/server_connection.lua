@@ -19,7 +19,7 @@ local BadRequestTypeInvalid = StatusCode.BadRequestTypeInvalid
 local BadInternalError = StatusCode.BadInternalError
 local BadSecureChannelTokenUnknown = StatusCode.BadSecureChannelTokenUnknown
 local BadSecurityChecksFailed = StatusCode.BadSecurityChecksFailed
-local BadNotImplemented = StatusCode.BadNotImplemented
+local BadSecurityPolicyRejected = StatusCode.BadSecurityPolicyRejected
 
 local S = {}
 S.__index = S
@@ -76,7 +76,7 @@ function S:processHello()
 
   local bufSize = math.min(self.config.bufSize, hello.ReceiveBufferSize)
   local messageSize = 1 << 20 -- 1MB
-  local maxChunkCount = messageSize / bufSize
+  local maxChunkCount = messageSize // bufSize
 
   self.decoder:setBufferSize(bufSize)
 
@@ -110,15 +110,24 @@ function S:processOpenSecureChannel(msg)
   end
 
   local req = msg.Body
+  local secureHeader = msg.SecureHeader
+
+  local function auditFailure(certificateErrorEventId)
+    if self.services.auditOpenSecureChannel then
+      self.services:auditOpenSecureChannel(req, self, false, secureHeader.SecurityPolicyUri, secureHeader.SenderCertificate or "", "", certificateErrorEventId)
+    end
+  end
 
   if self.state == State.New then
     if errOn then traceE(fmt("%s Failed to open secure channel: Client didn't send hello", self.logId)) end
     self:responseServiceFault(msg, BadRequestTypeInvalid)
+    auditFailure()
     return
   elseif self.state == State.Hello then
     if req.RequestType ~= const.SecurityTokenRequestType.Issue then
       if errOn then traceE(fmt("%s Received request type '%s' instead 'issue(0)'", self.logId, req.RequestType)) end
       self:responseServiceFault(msg, BadRequestTypeInvalid)
+      auditFailure()
       return
     end
     if infOn then traceI(fmt("%s Issuing new channel token", self.logId)) end
@@ -126,29 +135,49 @@ function S:processOpenSecureChannel(msg)
     if req.RequestType ~= const.SecurityTokenRequestType.Renew then
       if errOn then traceE(fmt("%s Received request type '%s' instead 'renew(1)'", self.logId, req.RequestType)) end
       self:responseServiceFault(msg, BadRequestTypeInvalid)
+      auditFailure()
       return
     end
     if infOn then traceI(fmt("%s Renew channel token", self.logId)) end
   elseif self.state == State.Closed then
     if errOn then traceE(fmt("%s Failed to renew closed channel", self.logId)) end
     self:responseServiceFault(msg, BadSecureChannelClosed)
+    auditFailure()
     return
   else
     if errOn then traceE(fmt("Internal errror: Secure channel %d is in invalid state: %d", self.logId, self.state)) end
+    auditFailure()
     error(BadInternalError)
   end
 
 
-  self.encoder:setupPolicy(msg.SecureHeader.SecurityPolicyUri, msg.SecureHeader.SenderCertificate)
+  local policyOk, policyError = pcall(function()
+    self.encoder:setupPolicy(secureHeader.SecurityPolicyUri, secureHeader.SenderCertificate)
+    self.decoder:setupPolicy(secureHeader.SecurityPolicyUri, secureHeader.SenderCertificate)
+  end)
+  if not policyOk then
+    local certificateErrorEventId
+    if policyError ~= BadSecurityPolicyRejected and
+        secureHeader.SenderCertificate and
+        secureHeader.SenderCertificate ~= "" and self.services.emitCertificateAudit then
+      certificateErrorEventId = self.services:emitCertificateAudit(req, {}, secureHeader.SenderCertificate, "SecureChannel certificate is invalid")
+    end
+    auditFailure(certificateErrorEventId)
+    error(policyError, 0)
+  end
   local serverNonce = self.encoder.policy:genNonce()
   local clientNonce = req.ClientNonce
 
-  self.encoder:setNonces(serverNonce, clientNonce)
-  self.encoder:setSecureMode(msg.Body.SecurityMode)
-
-  self.decoder:setupPolicy(msg.SecureHeader.SecurityPolicyUri, msg.SecureHeader.SenderCertificate)
-  self.decoder:setNonces(clientNonce, serverNonce)
-  self.decoder:setSecureMode(msg.Body.SecurityMode)
+  local securityOk, securityError = pcall(function()
+    self.encoder:setNonces(serverNonce, clientNonce)
+    self.encoder:setSecureMode(req.SecurityMode)
+    self.decoder:setNonces(clientNonce, serverNonce)
+    self.decoder:setSecureMode(req.SecurityMode)
+  end)
+  if not securityOk then
+    auditFailure()
+    error(securityError, 0)
+  end
 
   if dbgOn then traceD(fmt("%s Pass open secure channel to services", self.logId)) end
   self.services:openSecureChannel(req, self)
@@ -225,135 +254,29 @@ function S:processCloseSecureChannel(msg)
 end
 
 function S:processMessage()
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-
   local msg = self.decoder:message()
   if self.state ~= State.Open then
-    if errOn then traceE(fmt("%s Secure channel is not in opened state.", self.logId)) end
+    if self.trace.errOn then traceE(fmt("%s Secure channel is not in opened state.", self.logId)) end
     error(BadTcpMessageTypeInvalid)
   end
 
-  if dbgOn then traceD(fmt("%s Processing message ID: %s", self.logId, msg.RequestId)) end
-
-  local i = msg.TypeId
-  -- Generating of error response only on encoding/decoding errors
-  -- Processing of a valid request can cause only service fault response.
-  -- In case of service fault return code will be Good, but response header will contain
-  -- corresponding code of service processing error.
-  if self.state == State.Open then
-    if i == Msg.FIND_SERVERS_REQUEST then
-      return self:processRequest(msg, Msg.FIND_SERVERS_RESPONSE, self.services.findServers, "FindServers")
-    elseif i == Msg.GET_ENDPOINTS_REQUEST then
-      return self:processRequest(msg, Msg.GET_ENDPOINTS_RESPONSE, self.services.getEndpoints, "GetEndpoints")
-    elseif i == Msg.CLOSE_SECURE_CHANNEL_REQUEST then
-      return self:processCloseSecureChannel(msg)
-    elseif i == Msg.OPEN_SECURE_CHANNEL_REQUEST then
-      return self:processOpenSecureChannel(msg)
-    end
-
-    if self.nonePolicyEnabled == false and self.decoder.q.policy.uri == const.SecurityPolicy.None then
-      error(BadSecurityChecksFailed)
-    end
-
-    if i == Msg.CREATE_SESSION_REQUEST then
-      self:processRequest(msg, Msg.CREATE_SESSION_RESPONSE, self.services.createSession, "CreateSession")
-    elseif i == Msg.ACTIVATE_SESSION_REQUEST then
-      self:processRequest(msg, Msg.ACTIVATE_SESSION_RESPONSE, self.services.activateSession, "ActivateSession")
-    elseif i == Msg.CLOSE_SESSION_REQUEST then
-      self:processRequest(msg, Msg.CLOSE_SESSION_RESPONSE, self.services.closeSession, "CloseSession")
-    elseif i == Msg.BROWSE_REQUEST then
-      self:processRequest(msg, Msg.BROWSE_RESPONSE,       self.services.browse, "Browse")
-    elseif i == Msg.READ_REQUEST then
-      self:processRequest(msg, Msg.READ_RESPONSE,       self.services.read, "Read")
-    elseif i == Msg.WRITE_REQUEST then
-      self:processRequest(msg, Msg.WRITE_RESPONSE,       self.services.write, "Write")
-    elseif i == Msg.CREATE_SUBSCRIPTION_REQUEST then
-      self:processRequest(msg, Msg.CREATE_SUBSCRIPTION_RESPONSE, self.services.createSubscription, "CreateSubscription")
-    elseif i == Msg.MODIFY_SUBSCRIPTION_REQUEST then
-      self:processRequest(msg, Msg.MODIFY_SUBSCRIPTION_RESPONSE, self.services.modifySubscription, "ModifySubscription")
-    elseif i == Msg.DELETE_SUBSCRIPTIONS_REQUEST then
-      self:processRequest(msg, Msg.DELETE_SUBSCRIPTIONS_RESPONSE, self.services.deleteSubscriptions, "DeleteSubscriptions")
-    elseif i == Msg.SET_PUBLISHING_MODE_REQUEST then
-      self:processRequest(msg, Msg.SET_PUBLISHING_MODE_RESPONSE, self.services.setPublishingMode, "SetPublishingMode")
-    elseif i == Msg.CREATE_MONITORED_ITEMS_REQUEST then
-      self:processRequest(msg, Msg.CREATE_MONITORED_ITEMS_RESPONSE, self.services.createMonitoredItems, "CreateMonitoredItems")
-    elseif i == Msg.MODIFY_MONITORED_ITEMS_REQUEST then
-      self:processRequest(msg, Msg.MODIFY_MONITORED_ITEMS_RESPONSE, self.services.modifyMonitoredItems, "ModifyMonitoredItems")
-    elseif i == Msg.SET_MONITORING_MODE_REQUEST then
-      self:processRequest(msg, Msg.SET_MONITORING_MODE_RESPONSE, self.services.setMonitoringMode, "SetMonitoringMode")
-    elseif i == Msg.DELETE_MONITORED_ITEMS_REQUEST then
-      self:processRequest(msg, Msg.DELETE_MONITORED_ITEMS_RESPONSE, self.services.deleteMonitoredItems, "DeleteMonitoredItems")
-    elseif i == Msg.PUBLISH_REQUEST then
-      self:processPublish(msg)
-    elseif i == Msg.REPUBLISH_REQUEST then
-      self:processRequest(msg, Msg.REPUBLISH_RESPONSE, self.services.republish, "Republish")
-    elseif i == Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_REQUEST then
-      self:processRequest(msg, Msg.TRANSLATE_BROWSE_PATHS_TO_NODE_IdS_RESPONSE, self.services.translateBrowsePaths, "TranslateBrowsePathsToNodeIds")
-    elseif i == Msg.ADD_NODES_REQUEST then
-      self:processRequest(msg, Msg.ADD_NODES_RESPONSE, self.services.addNodes, "AddNodes")
-    elseif i == Msg.DELETE_NODES_REQUEST then
-      self:processRequest(msg, Msg.DELETE_NODES_RESPONSE, self.services.deleteNodes, "DeleteNodes")
-    elseif i == Msg.CALL_REQUEST then
-      self:processRequest(msg, Msg.CALL_RESPONSE, self.services.call, "Call")
-    else
-      -- TODO NEED REMOVE EXTRA DATA OF NOT IMPLEMENTED REQUEST BODY
-      if errOn then traceE(fmt("%s Invalid message ID: %d", self.logId, i)) end
-      self:responseServiceFault(msg, BadNotImplemented)
-    end
-  else
-    if errOn then traceE(fmt("%s Received message for closed secure channel.", self.logId)) end
-    error(BadSecureChannelClosed)
+  if msg.TypeId == Msg.CLOSE_SECURE_CHANNEL_REQUEST then
+    return self:processCloseSecureChannel(msg)
+  elseif msg.TypeId == Msg.OPEN_SECURE_CHANNEL_REQUEST then
+    return self:processOpenSecureChannel(msg)
   end
-end
 
--- Publish responses are deferred until a notification or keep-alive is ready.
--- Unlike processRequest, this function passes a response callback to the
--- service instead of encoding a response as soon as the service returns.
-function S:processPublish(msg)
-  local function respond(result, code)
-    if code then
-      return self:responseServiceFault(msg, code)
-    end
-    local response = self.encoder:createResponse(Msg.PUBLISH_RESPONSE,
-      self:fillResponseParams(msg, Good), result)
-    self.encoder:message(response)
+  -- Discovery remains available with None when the endpoint requires security.
+  local discovery = msg.TypeId == Msg.FIND_SERVERS_REQUEST or msg.TypeId == Msg.GET_ENDPOINTS_REQUEST
+  if not discovery and self.nonePolicyEnabled == false and self.decoder.q.policy.uri == const.SecurityPolicy.None then
+    error(BadSecurityChecksFailed)
   end
+
   local ok, err = pcall(self.setToken, self, msg.SecureHeader.TokenId)
-  if ok then
-    ok, err = pcall(self.services.publish, self.services, msg.Body, self, respond)
-  end
   if not ok then
-    self:responseServiceFault(msg, err)
+    return self:responseServiceFault(msg, err)
   end
-end
-
-function S:processRequest(msg, type, service, reqName)
-  local dbgOn = self.trace.dbgOn
-  local errOn = self.trace.errOn
-
-  local request = msg.Body
-  -- Decode request
-  if dbgOn then traceD(fmt("%s Processing %s request handle %d", self.logId, reqName, request.RequestHeader.RequestHandle)) end
-
-  local suc
-  local result
-  -- check token
-  suc, result = pcall(self.setToken, self, msg.SecureHeader.TokenId)
-  if suc then
-    suc, result = pcall(service, self.services, request, self)
-  end
-
-  -- Encode response
-  if suc then
-    if dbgOn then traceD(fmt("%s Encoding %s response", self.logId, reqName)) end
-    local response = self.encoder:createResponse(type, self:fillResponseParams(msg, 0), result)
-    self.encoder:message(response)
-  else
-    if errOn then traceE(fmt("%s Failed to call %s: %s", self.logId, reqName, result)) end
-    if dbgOn then traceD(fmt("%s Encoding %s service fault: %s", self.logId, reqName, result)) end
-    self:responseServiceFault(msg, result)
-  end
+  return self.services:processRequest(self, msg, self)
 end
 
 function S.fillResponseParams(_, msg, statusCode)

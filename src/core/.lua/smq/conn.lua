@@ -1,4 +1,4 @@
---Conn : SMQ Connector. Copyright Real Time Logic.
+--Conn : SMQ Connector. Copyright Real Time Logic 2026.
 
 local _G=_G
 local ba,pairs=ba,pairs
@@ -73,7 +73,6 @@ end
 
 local function setlist(env, addrlist)
    local nameT,ipaddrT={},{}
-   local t={}
    local name,port
    for k,v in pairs(addrlist) do
       if type(k) == 'number' and  type(v) == 'string' then

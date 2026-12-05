@@ -652,9 +652,13 @@ function M.create(options)
          if type(value.suggestedWindow) ~= "table" or type(value.suggestedWindow.start) ~= "string" or type(value.suggestedWindow["end"]) ~= "string" then
             return nil,errorTable("invalid_renewal_info","The renewalInfo response has no suggested window",{url=url})
          end
-         local startOK,start=pcall(function() return ba.datetime(value.suggestedWindow.start):ticks() end)
-         local endOK,finish=pcall(function() return ba.datetime(value.suggestedWindow["end"]):ticks() end)
-         if not startOK or not endOK or finish <= start then return nil,errorTable("invalid_renewal_info","The renewalInfo suggested window is invalid",{url=url}) end
+         local start=ba.datetime(value.suggestedWindow.start)
+         local finish=ba.datetime(value.suggestedWindow["end"])
+         start=start and start:ticks()
+         finish=finish and finish:ticks()
+         if not start or not finish or finish <= start then
+            return nil,errorTable("invalid_renewal_info","The renewalInfo suggested window is invalid",{url=url})
+         end
          return {ariId=identifier,suggestedWindow={start=start,["end"]=finish},explanationUrl=value.explanationURL,
             retryAfter=parseRetryAfter(response.headers["retry-after"],21600),directoryUrl=resolved.directoryUrl},nil
       end)

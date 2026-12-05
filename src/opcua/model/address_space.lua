@@ -21,6 +21,7 @@ local const = require("opcua.const")
 local compat = require("opcua.compat")
 local memoryProvider = require("opcua.model.memory_provider")
 local typeInfo = require("opcua.model.type_info")
+local hierarchy = require("opcua.model.hierarchy")
 local tools = require("opcua.tools")
 local StatusCode = require("opcua.status_codes")
 
@@ -29,7 +30,6 @@ local VariantType = const.VariantType
 local NodeClass = const.NodeClass
 local ValueRank = const.ValueRank
 local HierarchicalReferences = "i=33"
-local HasSubtype = "i=45"
 
 local BadAttributeIdInvalid = StatusCode.BadAttributeIdInvalid
 local BadNodeAttributesInvalid = StatusCode.BadNodeAttributesInvalid
@@ -44,95 +44,71 @@ local Good = StatusCode.Good
 local JSON_NULL = compat.jsonNull
 local RESET = memoryProvider.RESET
 
-local attrNames <const> = {}
+local attrNames <const> = {
+  ["NodeCallback"] = "NodeCallback"
+}
 for id, name in pairs(AttributeId) do
   attrNames[id] = name
 end
 
-local commonMask <const> =
-  (1 << AttributeId.NodeId) |
-  (1 << AttributeId.NodeClass) |
-  (1 << AttributeId.BrowseName) |
-  (1 << AttributeId.DisplayName) |
-  (1 << AttributeId.Description) |
-  (1 << AttributeId.WriteMask) |
-  (1 << AttributeId.UserWriteMask) |
-  (1 << AttributeId.RolePermissions) |
-  (1 << AttributeId.UserRolePermissions) |
-  (1 << AttributeId.AccessRestrictions)
-
-local variableMask <const> =
-  commonMask |
-  (1 << AttributeId.Value) |
-  (1 << AttributeId.DataType) |
-  (1 << AttributeId.Rank) |
-  (1 << AttributeId.ArrayDimensions) |
-  (1 << AttributeId.AccessLevel) |
-  (1 << AttributeId.UserAccessLevel) |
-  (1 << AttributeId.MinimumSamplingInterval) |
-  (1 << AttributeId.Historizing) |
-  (1 << AttributeId.AccessLevelEx)
-
-local variableTypeMask <const> =
-  commonMask |
-  (1 << AttributeId.Value) |
-  (1 << AttributeId.DataType) |
-  (1 << AttributeId.Rank) |
-  (1 << AttributeId.ArrayDimensions) |
-  (1 << AttributeId.IsAbstract)
-
-local dataTypeMask <const> =
-  commonMask |
-  (1 << AttributeId.IsAbstract) |
-  (1 << AttributeId.DataTypeDefinition)
-
-local objectMask <const> =
-  commonMask |
-  (1 << AttributeId.EventNotifier)
-
-local objectTypeMask <const> =
-  commonMask |
-  (1 << AttributeId.IsAbstract)
-
-local referenceTypeMask <const> =
-  commonMask |
-  (1 << AttributeId.IsAbstract) |
-  (1 << AttributeId.Symmetric) |
-  (1 << AttributeId.InverseName)
-
-local methodTypeMask <const> =
-  commonMask |
-  (1 << AttributeId.Executable) |
-  (1 << AttributeId.UserExecutable)
-
-local viewMask <const> =
-  commonMask |
-  (1 << AttributeId.ContainsNoLoops) |
-  (1 << AttributeId.EventNotifier)
-
-local nodeClassMask <const> = {
-  [NodeClass.Variable]      = variableMask,
-  [NodeClass.VariableType]  = variableTypeMask,
-  [NodeClass.Object]        = objectMask,
-  [NodeClass.ReferenceType] = referenceTypeMask,
-  [NodeClass.ObjectType]    = objectTypeMask,
-  [NodeClass.Method]        = methodTypeMask,
-  [NodeClass.DataType]      = dataTypeMask,
-  [NodeClass.View]          = viewMask,
+local attributeVariantTypes <const> = {
+  [AttributeId.NodeId] = VariantType.NodeId,
+  [AttributeId.NodeClass] = VariantType.Int32,
+  [AttributeId.BrowseName] = VariantType.QualifiedName,
+  [AttributeId.DisplayName] = VariantType.LocalizedText,
+  [AttributeId.Description] = VariantType.LocalizedText,
+  [AttributeId.WriteMask] = VariantType.UInt32,
+  [AttributeId.UserWriteMask] = VariantType.UInt32,
+  [AttributeId.IsAbstract] = VariantType.Boolean,
+  [AttributeId.Symmetric] = VariantType.Boolean,
+  [AttributeId.InverseName] = VariantType.LocalizedText,
+  [AttributeId.ContainsNoLoops] = VariantType.Boolean,
+  [AttributeId.EventNotifier] = VariantType.Byte,
+  [AttributeId.Value] = VariantType.DataValue,
+  [AttributeId.DataType] = VariantType.NodeId,
+  [AttributeId.Rank] = VariantType.Int32,
+  [AttributeId.ArrayDimensions] = VariantType.UInt32,
+  [AttributeId.AccessLevel] = VariantType.Byte,
+  [AttributeId.UserAccessLevel] = VariantType.Byte,
+  [AttributeId.MinimumSamplingInterval] = VariantType.Double,
+  [AttributeId.Historizing] = VariantType.Boolean,
+  [AttributeId.Executable] = VariantType.Boolean,
+  [AttributeId.UserExecutable] = VariantType.Boolean,
+  [AttributeId.DataTypeDefinition] = VariantType.ExtensionObject,
+  [AttributeId.AccessRestrictions] = VariantType.UInt16,
+  [AttributeId.AccessLevelEx] = VariantType.UInt32,
 }
 
-local directSupertypeId
+-- Bit positions use AttributeId directly (1 << AttributeId).
+-- Every mask includes the common attributes: NodeId, NodeClass, BrowseName,
+-- DisplayName, Description, WriteMask, UserWriteMask, RolePermissions,
+-- UserRolePermissions, AccessRestrictions.
+local nodeClassMask <const> = {
+  -- Common attributes plus Value, DataType, Rank, ArrayDimensions, AccessLevel,
+  -- UserAccessLevel, MinimumSamplingInterval, Historizing, AccessLevelEx.
+  [NodeClass.Variable] = 0x0F1FE0FE,
+  -- Common attributes plus Value, DataType, Rank, ArrayDimensions, IsAbstract.
+  [NodeClass.VariableType] = 0x0701E1FE,
+  -- Common attributes plus EventNotifier.
+  [NodeClass.Object] = 0x070010FE,
+  -- Common attributes plus IsAbstract, Symmetric, InverseName.
+  [NodeClass.ReferenceType] = 0x070007FE,
+  -- Common attributes plus IsAbstract.
+  [NodeClass.ObjectType] = 0x070001FE,
+  -- Common attributes plus Executable, UserExecutable.
+  [NodeClass.Method] = 0x076000FE,
+  -- Common attributes plus IsAbstract, DataTypeDefinition.
+  [NodeClass.DataType] = 0x078001FE,
+  -- Common attributes plus ContainsNoLoops, EventNotifier.
+  [NodeClass.View] = 0x070018FE,
+}
 
 local function getAttributeId(key)
-  if key == "NodeCallback" then
-    return key
-  end
-
   if type(key) == "string" then
     key = attrNames[key]
   end
 
-  if type(key) ~= "number" then
+  if type(key) ~= "number" and key ~= "NodeCallback" then
     error(BadAttributeIdInvalid)
   end
 
@@ -147,57 +123,7 @@ local function fromDataValue(attrId, val)
     return val
   end
 
-  local expectedType
-  local isArray
-  if attrId == AttributeId.NodeId then
-    expectedType = VariantType.NodeId
-  elseif attrId == AttributeId.NodeClass then
-    expectedType = VariantType.Int32
-  elseif attrId == AttributeId.BrowseName then
-    expectedType = VariantType.QualifiedName
-  elseif attrId == AttributeId.DisplayName then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.Description then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.WriteMask then
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.UserWriteMask then
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.IsAbstract then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.Symmetric then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.InverseName then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.ContainsNoLoops then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.EventNotifier then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.Value then
-    expectedType = VariantType.DataValue
-  elseif attrId == AttributeId.DataType then
-    expectedType = VariantType.NodeId
-  elseif attrId == AttributeId.Rank then
-    expectedType = VariantType.Int32
-  elseif attrId == AttributeId.ArrayDimensions then
-    if val == nil then
-      return nil
-    end
-    isArray = true
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.AccessLevel then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.UserAccessLevel then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.MinimumSamplingInterval then
-    expectedType = VariantType.Double
-  elseif attrId == AttributeId.Historizing then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.Executable then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.UserExecutable then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.DataTypeDefinition then
+  if attrId == AttributeId.DataTypeDefinition then
     -- expectedType = VariantType.NodeId
     if type(val) ~= "table" or val[1] == nil then
       error(BadNodeAttributesInvalid)
@@ -217,18 +143,18 @@ local function fromDataValue(attrId, val)
       end
     end
     return val
-  elseif attrId == AttributeId.RolePermissions then
-    error(BadAttributeIdInvalid)
-  elseif attrId == AttributeId.UserRolePermissions then
-    error(BadAttributeIdInvalid)
-  elseif attrId == AttributeId.AccessRestrictions then
-    expectedType = VariantType.UInt16
-  elseif attrId == AttributeId.AccessLevelEx then
-    expectedType = VariantType.UInt32
-  else
+  end
+
+  local expectedType = attributeVariantTypes[attrId]
+  local isArray = attrId == AttributeId.ArrayDimensions
+
+  if expectedType == nil then
     error(BadAttributeIdInvalid)
   end
 
+  if isArray and val == nil then
+    return nil
+  end
 
   local dataValue = val
   if type(val) ~= "table" or val.Type == nil then
@@ -249,9 +175,76 @@ local function fromDataValue(attrId, val)
   return val
 end
 
+local function createDataTypeDefinition(val, node)
+  if not val then
+    return nil
+  end
+
+  local info = node:getTypeInfo()
+  if info == nil then
+    return nil
+  end
+  local baseId = info:getBaseId()
+  local typeId
+  local structureType
+  if baseId == "i=22" then
+    typeId = "i=99"
+    structureType = 0
+  elseif baseId == "i=29" then
+    typeId = "i=100"
+    structureType = 2
+  else
+    return nil
+  end
+
+  if type(val) ~= "table" or val[1] == nil then
+    return nil
+  end
+  for _,field in ipairs(val) do
+    if not tools.nodeIdValid(field.DataType) then
+      return nil
+    end
+    if type(field.Name) ~= "string" then
+      return nil
+    end
+    if field.Description == nil then
+      field.Description = { Locale = "", Text = "" }
+    end
+
+    if baseId == "i=29" then
+      if field.DisplayName == nil then
+        field.DisplayName = { Locale = "", Text = field.Name }
+      end
+      if type(field.Value) ~= "number" then
+        return nil
+      end
+    elseif baseId == "i=22" then
+      if field.ValueRank == nil then
+        field.ValueRank = ValueRank.Scalar
+      elseif type(field.ValueRank) ~= "number" then
+        return nil
+      end
+      if field.IsOptional == nil then
+        field.IsOptional = false
+      end
+      if field.MaxStringLength == nil then
+        field.MaxStringLength = 0
+      end
+    end
+  end
+  return {
+    TypeId = typeId,
+    Body = {
+      DefaultEncodingId = info:getEncodingNodeId("Binary"),
+      BaseDataType = info.BaseDataType or info:getBaseId(),
+      StructureType = structureType,
+      Fields = val
+    }
+  }
+end
+
 local function toDataValue(attrId, val, node)
-  local nodeClass = node.Attrs.NodeClass
-  local mask = assert(nodeClassMask[nodeClass], "Invalid NodeClass")
+  local mask = assert(nodeClassMask[node.Attrs.NodeClass], "Invalid NodeClass")
   if (mask & (1 << attrId)) == 0 then
     return { StatusCode = BadAttributeIdInvalid }
   end
@@ -268,133 +261,13 @@ local function toDataValue(attrId, val, node)
       val.StatusCode = Good
     end
     return val
-  end
-
-
-  local expectedType
-  local isArray
-  if attrId == AttributeId.NodeId then
-    expectedType = VariantType.NodeId
-  elseif attrId == AttributeId.NodeClass then
-    expectedType = VariantType.Int32
-  elseif attrId == AttributeId.BrowseName then
-    expectedType = VariantType.QualifiedName
-  elseif attrId == AttributeId.DisplayName then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.Description then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.WriteMask then
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.UserWriteMask then
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.IsAbstract then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.Symmetric then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.InverseName then
-    expectedType = VariantType.LocalizedText
-  elseif attrId == AttributeId.ContainsNoLoops then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.EventNotifier then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.Value then
-    expectedType = VariantType.DataValue
-  elseif attrId == AttributeId.DataType then
-    expectedType = VariantType.NodeId
-  elseif attrId == AttributeId.Rank then
-    expectedType = VariantType.Int32
-  elseif attrId == AttributeId.ArrayDimensions then
-    isArray = true
-    expectedType = VariantType.UInt32
-  elseif attrId == AttributeId.AccessLevel then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.UserAccessLevel then
-    expectedType = VariantType.Byte
-  elseif attrId == AttributeId.MinimumSamplingInterval then
-    expectedType = VariantType.Double
-  elseif attrId == AttributeId.Historizing then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.Executable then
-    expectedType = VariantType.Boolean
-  elseif attrId == AttributeId.UserExecutable then
-    expectedType = VariantType.Boolean
   elseif attrId == AttributeId.DataTypeDefinition then
-    if val then
-      local info = node:getTypeInfo()
-      if info == nil then
-        return { StatusCode = BadInternalError }
-      end
-      local baseId = info:getBaseId()
-      local typeId
-      local structureType
-      if baseId == "i=22" then
-        typeId = "i=99"
-        structureType = 0
-      elseif baseId == "i=29" then
-        typeId = "i=100"
-        structureType = 2
-      else
-        return { StatusCode = BadInternalError }
-      end
-
-      -- expectedType = VariantType.NodeId
-      if type(val) ~= "table" or val[1] == nil then
-        return { StatusCode = BadAttributeIdInvalid }
-      end
-      for _,field in ipairs(val) do
-        if not tools.nodeIdValid(field.DataType) then
-          return { StatusCode = BadAttributeIdInvalid }
-        end
-        if type(field.Name) ~= "string" then
-          return { StatusCode = BadAttributeIdInvalid }
-        end
-        if field.Description == nil then
-          field.Description = { Locale = "", Text = "" }
-        end
-
-        if baseId == "i=29" then
-          if field.DisplayName == nil then
-            field.DisplayName = { Locale = "", Text = field.Name }
-          end
-          if type(field.Value) ~= "number" then
-            return { StatusCode = BadAttributeIdInvalid }
-          end
-        elseif baseId == "i=22" then
-          if field.ValueRank == nil then
-            field.ValueRank = ValueRank.Scalar
-          elseif type(field.ValueRank) ~= "number" then
-            return { StatusCode = BadAttributeIdInvalid }
-          end
-          if field.IsOptional == nil then
-            field.IsOptional = false
-          end
-          if field.MaxStringLength == nil then
-            field.MaxStringLength = 0
-          end
-        end
-      end
-      expectedType = VariantType.ExtensionObject
-      local body = {
-        TypeId = typeId,
-        Body = {
-          DefaultEncodingId = info:getEncodingNodeId("Binary"),
-          BaseDataType = info.BaseDataType or info:getBaseId(),
-          StructureType = structureType,
-          Fields = val
-        }
-      }
-      val = body
-    end
-
-  elseif attrId == AttributeId.AccessRestrictions then
-    expectedType = VariantType.UInt16
-  elseif attrId == AttributeId.AccessLevelEx then
-    expectedType = VariantType.UInt32
-  else
-    return { StatusCode = BadAttributeIdInvalid }
+    val = createDataTypeDefinition(val, node)
   end
 
-  if val == nil then
+  local expectedType = attributeVariantTypes[attrId]
+  local isArray = attrId == AttributeId.ArrayDimensions or nil
+  if expectedType == nil or val == nil then
     return { StatusCode = BadAttributeIdInvalid }
   end
 
@@ -412,11 +285,8 @@ local nodeAttrs = {}
 function nodeAttrs:__newindex(key, value)
   key = getAttributeId(key)
   -- NodeId and NodeClass are not writable - delete node and create new one
-  if key == AttributeId.NodeId then
+  if key == AttributeId.NodeId or key == AttributeId.NodeClass then
     error(BadNodeIdInvalid)
-  end
-  if key == AttributeId.NodeClass then
-    error(BadInternalError)
   end
   -- a value callback is a special case
   if key == "NodeCallback" then
@@ -430,7 +300,6 @@ function nodeAttrs:__newindex(key, value)
   else
     value = fromDataValue(key, value)
   end
-
 
   self.data[key] = value
 end
@@ -456,15 +325,6 @@ local function createNodeAttrs(data)
 end
 
 local address_space = {}
-
-directSupertypeId = function(node)
-  for _, ref in ipairs(node.Refs or {}) do
-    if ref.type == HasSubtype and ref.isForward == false then
-      return ref.target
-    end
-  end
-  return nil
-end
 
 local function referenceKey(referenceTypeId, targetNodeId, isForward)
   return #referenceTypeId .. ":" .. referenceTypeId ..
@@ -648,11 +508,11 @@ local nodeMethods = {}
 local getTypeInfo
 
 local function iterateNodeReferences(node)
-  local iterate = node and node.iterateReferences
+  local iterate = node.iterateReferences
   if type(iterate) == "function" then
     return iterate(node)
   end
-  return ipairs(node and node.Refs or {})
+  return ipairs(node.Refs)
 end
 
 local readonlyNode
@@ -794,7 +654,7 @@ local proxy_node_mt = {
 nodeMethods.getDataValue = node_getDataValue
 local function collectDefinitionFields(node)
   local space = rawget(node, "_space")
-  local hierarchy = {}
+  local hierarchyNodes = {}
   local visited = {}
   local current = node
 
@@ -804,18 +664,18 @@ local function collectDefinitionFields(node)
       error(BadInternalError)
     end
     visited[nodeId] = true
-    hierarchy[#hierarchy + 1] = current
+    hierarchyNodes[#hierarchyNodes + 1] = current
 
-    local parentId = directSupertypeId(current)
+    local parentId = hierarchy.directSupertypeId(current)
     current = parentId and space[parentId] or nil
   end
 
   local fields = {}
   local fieldIndexes = {}
   local hasDefinition = false
-  for hierarchyIndex = #hierarchy, 1, -1 do
+  for hierarchyIndex = #hierarchyNodes, 1, -1 do
     local definition =
-      hierarchy[hierarchyIndex].Attrs.DataTypeDefinition
+      hierarchyNodes[hierarchyIndex].Attrs.DataTypeDefinition
     if definition ~= nil then
       hasDefinition = true
       for _, field in ipairs(definition) do
@@ -1093,42 +953,9 @@ function address_space:__newindex(id, node)
   self:saveNodes({node})
 end
 
-local function getSubtypes(self, parent, cont)
-  if parent == nil then
-    return cont
-  end
+local getSubtypes = hierarchy.getSubtypes
 
-  cont[parent.Attrs[AttributeId.NodeId]] = 1
-
-  local nodeClass = parent.Attrs[AttributeId.NodeClass] -- node class of an inspecting type hierarchy
-  for _,ref in ipairs(parent.Refs) do
-    if ref.isForward == false then
-      goto continue
-    end
-
-    if ref.type ~= HasSubtype then
-      goto continue
-    end
-
-    local subtypeId = ref.target
-    local subtype = self[subtypeId]
-    if subtype == nil then
-      error(BadNodeIdUnknown)
-    end
-
-    -- Collect only the same node class
-    if subtype.Attrs[AttributeId.NodeClass] ~= nodeClass then
-      goto continue
-    end
-
-    getSubtypes(self, subtype, cont)
-    ::continue::
-  end
-
-  return cont
-end
-
-local function resolvePath(nodes, node, names)
+local function resolvePath(nodes, node, names, noError)
   assert(node, "node is required")
 
   if type(names) == "string" then
@@ -1146,7 +973,7 @@ local function resolvePath(nodes, node, names)
 
     if type(element) == "string" then
       element = {
-        TargetName = {Name=element},
+        TargetName = element,
         ReferenceTypeId = HierarchicalReferences,
         IsInverse = false,
         IncludeSubtypes = true,
@@ -1181,7 +1008,7 @@ local function resolvePath(nodes, node, names)
       end
 
       local bn = targetNode.Attrs[AttributeId.BrowseName]
-      if bn.Name == element.TargetName or bn.Name == element.TargetName.Name then
+      if tools.qualifiedNameMatches(bn, element.TargetName) then
         nextNode = targetNode
         break
       end
@@ -1190,6 +1017,9 @@ local function resolvePath(nodes, node, names)
     end
 
     if not nextNode then
+      if noError then
+        return
+      end
       error(BadNoMatch)
     end
 
@@ -1197,6 +1027,17 @@ local function resolvePath(nodes, node, names)
   end
 
   return node
+end
+
+local function resolveTypePath(nodes, typeNode, names)
+  local types = hierarchy.getSupertypes(nodes, typeNode)
+  for i = #types, 1, -1 do
+    local node = resolvePath(nodes, types[i], names, true)
+    if node then
+      return node
+    end
+  end
+  error(BadNoMatch)
 end
 
 local function attributesIterator(attrs)
@@ -1578,6 +1419,7 @@ local function create(ns, options)
     setModel = setModel,
     writableNodes = writableNodes,
     resolvePath = resolvePath,
+    resolveTypePath = resolveTypePath,
     newNode = newNode
   }
   setmetatable(space, address_space)

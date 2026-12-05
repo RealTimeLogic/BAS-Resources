@@ -271,7 +271,6 @@ const TS_Request = 2
 const TS_RequestHeaders = 3
 const TS_setResponseHeaders = 4
 const TS_setResponseBody = 5
-const TS_TraceButtonState = 6
 const TS_TraceLevel = 7
 
 function escapeHtml(unsafe) {
@@ -304,7 +303,6 @@ function startTL() {
 
 addEventListener("DOMContentLoaded", function () {
 
-    let serverSetTraceState;
     let conElem = q("console");
     let ctrl = q("ctrl");
     let conHasData = false;

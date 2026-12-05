@@ -197,7 +197,13 @@ function C:createDataset(fields, classId)
     names = {}
   }
 
-  local writeHook = function(nodeId, --[[attributeId]]_, value)
+  local writeHook = function(nodeId, attributeId, value, range)
+    if attributeId ~= const.AttributeId.Value then
+      return
+    end
+    if range then
+      value = self.uaServer:read({{NodeId = nodeId, AttributeId = const.AttributeId.Value}}).Results[1]
+    end
     if dbgOn then
       traceD(fmt("mqtt | new node value '%s': %s", nodeId, ba.json.encode(value)))
     end
@@ -388,7 +394,7 @@ local function NewClient(config, uaServer)
   end
 
   if model == nil then
-    model = require("opcua.model.import").getBaseModel(config)
+    model = require("opcua.model.init").getBaseModel(config)
   end
 
   local c = {

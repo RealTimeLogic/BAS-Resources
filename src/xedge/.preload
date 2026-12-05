@@ -41,18 +41,19 @@ local function cfgIo(key)
    local function enc(cfg)
       local iv=ba.rndbs(12)
       local gcmEnc=symmetric("GCM",key,iv)
-      local cipher,tag=gcmEnc:encrypt(jencode(cfg),"PKCS7")
+      local cipher,tag=gcmEnc:encrypt(jencode(cfg))
       return iv..tag..cipher
    end
    local function dec(cdata)
+      if not cdata then return end
       local cfg
-      if cdata then
-	 local iv=cdata:sub(1,12)
-	 local tag=cdata:sub(13,28)
-	 local gcmDec=symmetric("GCM",key,iv)
-	 pcall(function() cfg=jdecode(gcmDec:decrypt(cdata:sub(29,-1),tag,"PKCS7")) end)
-	 if not cfg then tracep(false,1,"configuration file corrupt") end
+      -- The record has a 12-byte IV, a 16-byte tag and one GCM buffer.
+      if #cdata >= 28 and #cdata-28 <= 0xffff then
+         local gcm=symmetric("GCM",key,cdata:sub(1,12))
+         local json=gcm and gcm:decrypt(cdata:sub(29),cdata:sub(13,28))
+         cfg=json and jdecode(json)
       end
+      if not cfg then tracep(false,1,"configuration file corrupt") end
       return cfg
    end
    return function(cfg)

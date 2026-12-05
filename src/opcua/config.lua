@@ -283,6 +283,20 @@ local function identityTokens(config)
 end
 
 local function serverConfig(config)
+  if config.events == nil then
+    config.events = {enabled = true, auditing = true}
+  elseif type(config.events) ~= "table" then
+    error("invalid events")
+  end
+  if config.events.enabled == nil then config.events.enabled = true end
+  if config.events.auditing == nil then config.events.auditing = true end
+  if type(config.events.enabled) ~= "boolean" then
+    error("invalid events.enabled")
+  end
+  if type(config.events.auditing) ~= "boolean" then
+    error("invalid events.auditing")
+  end
+
   if config.endpoints == nil then
     if config.endpointUrl ~= nil then
       config.endpoints = {

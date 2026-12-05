@@ -4,6 +4,7 @@ local BinaryDecoder = require("opcua.binary.decoder")
 local tools = require("opcua.tools")
 local trace = require("opcua.trace")
 local const = require("opcua.const")
+local Msg = require("opcua.binary.message_id")
 
 local SecurityPolicy = const.SecurityPolicy
 local traceE = trace.err
@@ -17,7 +18,7 @@ local BadTcpMessageTooLarge = 0x80800000
 local BadCommunicationError = 0x80050000
 local BadInternalError = 0x80020000
 local BadSecurityChecksFailed = 0x80130000
-local BadDecodingError = 0x80020000
+local BadDecodingError = 0x80070000
 
 
 local ch = {}
@@ -58,6 +59,7 @@ function ch:message()
   if infOn then traceI("binary | Receiving message") end
 
   self.q.msgMode = true
+  self.q.chunkType = nil
   local i = self.Decoder:nodeId()
   if infOn then traceI(fmt("binary | Received message ID '%s'", i)) end
 
@@ -66,6 +68,16 @@ function ch:message()
   local extObject = self.Decoder:getExtObject(i)
   if extObject == nil then
     if errOn then traceE(fmt("binary | Unknown extension object '%s'", i)) end
+    if self.q.hasChunks and self.q.messageType == "MSG" then
+      -- Every service request starts with RequestHeader, even when its body
+      -- schema is absent. Preserve its handle and consume all remaining chunks.
+      msg.TypeId = Msg.INVALID
+      msg.Body = {
+        RequestHeader = self.Decoder:Decode("i=389")
+      }
+      self.q:discardMessage(msg)
+      return msg
+    end
     error(BadDecodingError)
   end
   msg.TypeId = extObject.DataTypeId
@@ -185,8 +197,11 @@ local function new(config, security, sock, hasChunks, model)
       q:clear()
 
       if not self.hasChunks then
+        local capacity = compat.bytearray.size(q.Buf)
         if self.partBuf then
-          sz = #self.partBuf - self.partSize
+          sz = math.min(#self.partBuf - self.partSize, capacity)
+        else
+          sz = math.min(sz, capacity)
         end
         self:recvSize(sz)
         self.msg = {
@@ -201,6 +216,8 @@ local function new(config, security, sock, hasChunks, model)
 
       self:recvSize(HeaderSize)
       local hdr = self.binaryDecoder:messageHeader()
+      self.messageType = hdr.Type
+      self.chunkType = hdr.Chunk
       if hdr.MessageSize > capacity then
         self:disconnect()
         error(BadTcpMessageTooLarge)
@@ -302,30 +319,45 @@ local function new(config, security, sock, hasChunks, model)
       end
     end,
 
-    popFront = function (self, len, tgt)
-      local q = self.d
-      local qlen = #q
-      if qlen >= len then
-        q:popFront(len, tgt)
-        return
-      end
-
-      if qlen == 0 then
-        self:receiveChunk(len)
-        q:popFront(len, tgt)
-        return
-      end
-
-      if qlen > 0 then
-        q:popFront(qlen, tgt)
-        self:receiveChunk(len - qlen)
-        local qi = 1
-        for pos = qlen+1,len do
-          tgt[pos] = q[qi]
-          qi = qi + 1
+    discardMessage = function(self, msg)
+      while true do
+        if self.messageType ~= "MSG" or
+            self.msg.ChannelId ~= msg.ChannelId or
+            self.msg.RequestId ~= msg.RequestId or
+            self.msg.SecureHeader.TokenId ~= msg.SecureHeader.TokenId then
+          error(BadTcpMessageTypeInvalid)
         end
-        q:popFront(qi-1)
+        self.d:clear()
+        if self.chunkType == "F" then
+          return
+        elseif self.chunkType ~= "C" then
+          error(BadTcpMessageTypeInvalid)
+        end
+        -- Receive, authenticate and decrypt each continuation before discarding.
+        self:receiveChunk(0)
       end
+    end,
+
+    popFront = function (self, len)
+      local q = self.d
+      if #q >= len then
+        return q:popFront(len)
+      end
+
+      local parts = {}
+      local remaining = len
+      while remaining > 0 do
+        if #q == 0 then
+          if self.hasChunks and self.msgMode and self.chunkType == "F" then
+            error(BadDecodingError)
+          end
+          self:receiveChunk(remaining)
+        end
+        local size = math.min(remaining, #q)
+        parts[#parts + 1] = q:popFront(size)
+        remaining = remaining - size
+      end
+      return table.concat(parts)
     end
   }
 

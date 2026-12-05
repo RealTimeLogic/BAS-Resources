@@ -532,6 +532,9 @@ function dec:extensionObject(decoder)
 
   self:endObject()
 
+  if not tools.extensionObjectValid(v) then
+    error(BadDecodingError)
+  end
   return v
 end
 

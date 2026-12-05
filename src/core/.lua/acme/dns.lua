@@ -370,7 +370,7 @@ function M.createSharkTrust(options)
    local store=options.store
    local client,notify=options.client,options.notify
    local deps=options.dependencies or {}
-   local timerFactory,now=deps.timer or function(action) return ba.timer(action) end,deps.now or os.time
+   local timerFactory,now=deps.timer or ba.timer,deps.now or os.time
    local delay=tonumber(options.propagationDelay) or 30
    if delay < 0 then return nil,errorTable("invalid_propagation_delay") end
    local identity,adapter=client:identity(),{type="dns-01"}

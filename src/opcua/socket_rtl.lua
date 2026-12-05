@@ -22,7 +22,8 @@ function clientSock:send(data)
   end
 
   if dbgOn then traceD(fmt("socket | %s sending %d bytes to client", sock, #data)) end
-  local done, err = sock:write(data)
+  -- Cosockets may queue the data after write returns; the chunk buffer is reused.
+  local done, err = sock:write(tostring(data))
   if done == true then
     if dbgOn then traceD(fmt("socket | %s Data sent", sock)) end
   else

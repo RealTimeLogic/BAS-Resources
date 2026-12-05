@@ -33,7 +33,7 @@ G.xedge=xedge
 local apps={}
 local appsCfg=xcfg.apps
 local rw=require"rwfile"
-local Acme,Dns=require"acme/runtime",require"acme/dns"
+local Dns=require"acme/dns"
 local function acmeIdentity(config)
    if not config or not config.manualIdentity then
       local value=Dns.identity()
@@ -421,7 +421,7 @@ do
 	 return res
       end
       tinsert(package.searchers, loader)
-      ioT[io]=#package.searchers
+      ioT[io]=loader
       return loader
    end
    stopApp=function(name)
@@ -430,8 +430,13 @@ do
       if app.dir then app.dir:unlink() end
       for n,env in pairs(app.envs) do runOnUnload(n,env,app.env) end
       runOnUnload(".preload",app.env,app.env)
-      local ioIx=ioT[app.io]
-      if ioIx then table.remove(package.searchers,ioIx) end
+      local loader=ioT[app.io]
+      if loader then
+         for i,searcher in ipairs(package.searchers) do
+            if searcher==loader then table.remove(package.searchers,i) break end
+         end
+         ioT[app.io]=nil
+      end
       app.running=nil
       gc()
    end
@@ -445,15 +450,15 @@ local function terminateApp(name, nosave)
 end
 
 local function appreq(mT,env,n)
-   local ln,f,err,m,ok
-   m=mT[n]
+   local m=mT[n]
    if m then return m end
-   ln=sfmt(".lua/%s.lua",n:gsub("%.","/"))
+   local ln=sfmt(".lua/%s.lua",n:gsub("%.","/"))
    if not env.io:stat(ln) then error(sfmt("%s not found",n),3) end
    local f,err=env.io:loadfile(ln,env)
    if f then
-      ok,err = xpcall(f,errh)
-      if ok then mT[n]=err return err end -- err is now mod.
+      local ok
+      ok,err=xpcall(f,errh)
+      if ok then mT[n]=err return err end
    end
    error(sfmt("%s failed: %s",n,err or "?"),3)
 end
@@ -655,9 +660,8 @@ local function files(fn)
       return nil,"notfound" -- failed
    end
    if not io:stat(pn or "") then return nil,"notfound" end
-   local iter
-   pcall(function()iter=io:files(pn or "",true)end)
-   if not iter then return nil,"notfound" end
+   local ok,iter=pcall(io.files,io,pn or "",true)
+   if not ok or not iter then return nil,"notfound" end
    local fname,isdir,mtime,size=true
    local function read()
       if not fname or cfg then return false end
@@ -782,7 +786,7 @@ local function createAcme()
       production=config.production,productionUrl=config.productionUrl,stagingUrl=config.stagingUrl,
       namePolicy="exact",info=config.info or "Xedge"}
    options[config.sharkca and "sharkca" or "challenge"]=identity
-   local runtime,err=Acme.create{
+   local runtime,err=require"acme/runtime".create{
       io=acmeIo,http=http,config=options,
       store={
          load=function(cb) cb(config.state) end,
@@ -1136,7 +1140,7 @@ end
 
 local function execConfig(io)
    if io:stat".config" then
-      local ok,x=pcall(function() return io:dofile".config" end)
+      local ok,x=pcall(io.dofile,io,".config")
       if ok and "table" == type(x) then return x end
       return nil,x
    end
@@ -1422,7 +1426,7 @@ local commands={
 		  newOrUpdateApp(cfg,cfg.name,url)
 		  appsCfg[cfg.name].running=running
 		  if api.upgrade then
-		     x,info=pcall(function() return api.upgrade(io) end)
+		     x,info=pcall(api.upgrade,io)
 		     if not x then err=appIniErr(name,info) end
 		  end
 		  if running then manageApp(cfg.name) end
@@ -1434,7 +1438,7 @@ local commands={
 	 end
 	 if newApp then
 	    if api.install then
-	       x,info=pcall(function() return api.install(io) end)
+	       x,info=pcall(api.install,io)
 	       if not x then err=appIniErr(name,info) end
 	    end
 	    newOrUpdateApp(nc,ioname,url)
@@ -1480,7 +1484,7 @@ local function doUpgradeOrCfg(name,start,doCfg)
 	    start=appc.running or start
 	    xedge.stopapp(appc.name)
 	    if ok and ok.upgrade then
-	       ok,x=pcall(function() return ok.upgrade(io) end)
+	       ok,x=pcall(ok.upgrade,io)
 	    end
 	    if not ok and x then
 	       x=appIniErr(appc.url,x)

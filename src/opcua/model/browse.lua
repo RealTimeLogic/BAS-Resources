@@ -1,6 +1,7 @@
 local const = require("opcua.const")
 local StatusCode = require("opcua.status_codes")
 local address_space_create = require("opcua.model.address_space")
+local hierarchy = require("opcua.model.hierarchy")
 local tools = require("opcua.tools")
 local Null = require("opcua.node_id").Null
 
@@ -10,7 +11,10 @@ local tremove = table.remove
 local BadBrowseNameInvalid = StatusCode.BadBrowseNameInvalid
 local BadNodeClassInvalid = StatusCode.BadNodeClassInvalid
 local BadReferenceTypeIdInvalid = StatusCode.BadReferenceTypeIdInvalid
+local BadDuplicateReferenceNotAllowed = StatusCode.BadDuplicateReferenceNotAllowed
+local BadInvalidSelfReference = StatusCode.BadInvalidSelfReference
 local BadInternalError = StatusCode.BadInternalError
+local BadNoMatch = StatusCode.BadNoMatch
 local BadNodeIdUnknown = StatusCode.BadNodeIdUnknown
 local BadNodeAttributesInvalid = StatusCode.BadNodeAttributesInvalid
 local BadTypeDefinitionInvalid = StatusCode.BadTypeDefinitionInvalid
@@ -36,7 +40,6 @@ local RootNodeId = "i=84"
 local FolderTypeId = "i=61"
 
 local PropertyTypeIdNodeId = "i=68"
-local ArgumentTypeNodeId = "i=296"
 
 local function createQualifiedName(name)
   if type(name) == "string" then
@@ -200,14 +203,6 @@ local function createObjectTypeNode(model, nodes, browseName, nodeId)
   return node
 end
 
-local function createMethodNode(model, nodes, browseName, func, nodeId)
-  local node = createBaseNode(model, nodes, NodeClass.Method, browseName, nodeId)
-  node.Attrs.Executable = true
-  node.Attrs.UserExecutable = true
-  node.Attrs.NodeCallback = func
-  return node
-end
-
 local function createDataTypeNode(model, nodes, browseName, nodeId)
   local node = createBaseNode(model, nodes, NodeClass.DataType, browseName, nodeId)
   node.Attrs.IsAbstract = false
@@ -289,35 +284,87 @@ local function addReference(sourceNode, targetNode, referenceTypeId)
   })
 end
 
-local function collectTypeHierarchy(typeNode, nodes, hierarchy, states)
-  local nodeId = typeNode.Attrs.NodeId
-  local state = states[nodeId]
-  if state == "visiting" then
-    error(BadInternalError)
-  elseif state == "visited" then
-    return
-  end
-  states[nodeId] = "visiting"
-
-  local nodeClass = typeNode.Attrs.NodeClass
-  if nodeClass == NodeClass.ObjectType or
-    nodeClass == NodeClass.VariableType
-  then
-    for _, ref in ipairs(typeNode.Refs) do
-      if not ref.isForward and ref.type == HasSubtype then
-        local baseType = nodes[ref.target]
-        if not baseType then
-          error(BadNodeIdUnknown)
-        end
-        if baseType.Attrs.NodeClass == nodeClass then
-          collectTypeHierarchy(baseType, nodes, hierarchy, states)
-        end
-      end
+local function referenceIndex(node, referenceTypeId, targetNodeId, isForward)
+  for index, ref in ipairs(node.Refs or {}) do
+    if ref.type == referenceTypeId and ref.target == targetNodeId and
+        ref.isForward == isForward then
+      return index
     end
   end
+end
 
-  states[nodeId] = "visited"
-  tins(hierarchy, typeNode)
+local function addEditableReference(self, tgt, refType, isForward)
+  if isForward == nil then
+     isForward = true
+  end
+  if type(isForward) ~= "boolean" then
+    error(BadInternalError)
+  end
+
+  local srcNode = self.Node
+  local tgtNode = toNode(self.Nodes, tgt)
+  local refTypeNode = toRefTypeNode(self.Nodes, refType)
+  local srcNodeId = srcNode.Attrs.NodeId
+  local tgtNodeId = tgtNode.Attrs.NodeId
+  local refTypeId = refTypeNode.Attrs.NodeId
+
+  if srcNodeId == tgtNodeId then
+    error(BadInvalidSelfReference)
+  end
+
+  if referenceIndex(srcNode, refTypeId, tgtNodeId, isForward) then
+    error(BadDuplicateReferenceNotAllowed)
+  end
+
+  srcNode.Refs[#srcNode.Refs + 1] = {
+    isForward = isForward,
+    target = tgtNodeId,
+    type = refTypeId,
+  }
+  if not referenceIndex(tgtNode, refTypeId, srcNodeId, not isForward) then
+    tgtNode.Refs[#tgtNode.Refs + 1] = {
+      isForward = not isForward,
+      target = srcNodeId,
+      type = refTypeId,
+    }
+  end
+  self.Nodes:saveNodes({srcNode, tgtNode})
+  return self
+end
+
+local function deleteEditableReference(self, tgt, refType, isForward, deleteBidirectional)
+  if isForward == nil then
+    isForward = true
+  end
+  if deleteBidirectional == nil then
+    deleteBidirectional = true
+  end
+  if type(isForward) ~= "boolean" or type(deleteBidirectional) ~= "boolean" then
+    error(BadInternalError)
+  end
+
+  local srcNode = self.Node
+  local tgtNode = toNode(self.Nodes, tgt)
+  local refTypeNode = toRefTypeNode(self.Nodes, refType)
+  local srcNodeId = srcNode.Attrs.NodeId
+  local tgtNodeId = tgtNode.Attrs.NodeId
+  local refTypeId = refTypeNode.Attrs.NodeId
+  local srcIndex = referenceIndex(srcNode, refTypeId, tgtNodeId, isForward)
+  if not srcIndex then
+    error(BadNoMatch)
+  end
+
+  table.remove(srcNode.Refs, srcIndex)
+  local changed = {srcNode}
+  if deleteBidirectional then
+    local tgtIndex = referenceIndex(tgtNode, refTypeId, srcNodeId, not isForward)
+    if tgtIndex then
+      table.remove(tgtNode.Refs, tgtIndex)
+    end
+    changed[#changed + 1] = tgtNode
+  end
+  self.Nodes:saveNodes(changed)
+  return self
 end
 
 local function expandHierarchy(startNode, rootNode, model, nodes)
@@ -329,10 +376,9 @@ local function expandHierarchy(startNode, rootNode, model, nodes)
     local item = tremove(stack)
     local typeNode = item.type
     local objectNode = item.object
-    local hierarchy = {}
-    collectTypeHierarchy(typeNode, nodes, hierarchy, {})
+    local typeHierarchy = hierarchy.getSupertypes(nodes, typeNode)
 
-    for _, hierarchyNode in ipairs(hierarchy) do
+    for _, hierarchyNode in ipairs(typeHierarchy) do
       for _, ref in ipairs(hierarchyNode.Refs) do
         if not ref.isForward then
           goto continue
@@ -365,11 +411,8 @@ end
 local addProperty
 local addVariable
 local addObject
-local addMethod
 local addField
 local setValues
-local setInputArguments
-local setOutputArguments
 
 local newObject
 local newObjectType
@@ -407,12 +450,6 @@ local function getComponent(self, propertyName)
   local node = getChild(self, propertyName, HasComponent, NodeClass.Variable | NodeClass.Object)
   return newEditNode(self, node)
 end
-
-local function getMethod(self, propertyName)
-  local node = getChild(self, propertyName, HasComponent, NodeClass.Method)
-  return newEditNode(self, node)
-end
-
 
 addObject = function (self, browseName, objectType, nodeId, refType)
   local objectTypeNode = toObjectTypeNode(self.Nodes, objectType, BaseObjectTypeNodeId)
@@ -464,79 +501,6 @@ end
 
 local function addFolder(self, browseName, nodeId)
   return self:addObject(browseName, FolderTypeId, nodeId, Organizes)
-end
-
-local function newArgumentsValue(_, arguments)
-  local inputValues = {}
-  for _, argument in ipairs(arguments) do
-    tins(inputValues, {
-        TypeId = ArgumentTypeNodeId,
-        Body = {
-          Name = argument.Name,
-          DataType = argument.DataType,
-          ValueRank = argument.ValueRank or ValueRank.Any,
-          Description = argument.Description or {},
-          ArrayDimensions = argument.ArrayDimensions or {}
-        }
-    })
-  end
-
-  local inputArgumentsValue = {
-    Type = VariantType.ExtensionObject,
-    IsArray=true,
-    Value = inputValues
-  }
-
-  return inputArgumentsValue
-end
-
-addMethod = function(self, browseName, func, inputArguments, outputArguments, nodeId)
-  assert(type(func) == "function", "no function provided")
-
-  local methodNode = createMethodNode(self.Model, self.Nodes, browseName, func, nodeId)
-
-  local propertyTypeNode = toNode(self.Nodes, PropertyTypeIdNodeId)
-
-  local inputArgumentsValue = newArgumentsValue(self, inputArguments)
-  local outputArgumentsValue = newArgumentsValue(self, outputArguments)
-
-  local inputArgumentsNode = createVariableNode(self.Model, self.Nodes, "InputArguments", inputArgumentsValue)
-  inputArgumentsNode.Attrs.Rank = ValueRank.OneDimension
-  inputArgumentsNode.Attrs.ArrayDimensions = {1}
-  addReference(inputArgumentsNode, propertyTypeNode, HasTypeDefinition)
-
-  local outputArgumentsNode = createVariableNode(self.Model, self.Nodes, "OutputArguments", outputArgumentsValue)
-  outputArgumentsNode.Attrs.Rank = ValueRank.OneDimension
-  outputArgumentsNode.Attrs.ArrayDimensions = {1}
-  addReference(outputArgumentsNode, propertyTypeNode, HasTypeDefinition)
-
-  addReference(methodNode, inputArgumentsNode, HasProperty)
-  addReference(methodNode, outputArgumentsNode, HasProperty)
-  addReference(self.Node, methodNode, HasComponent)
-
-  self.Nodes:saveNodes({
-    inputArgumentsNode,
-    outputArgumentsNode,
-    methodNode,
-    propertyTypeNode,
-    self.Node,
-  })
-
-  return newMethod(methodNode, self.Model, self.Nodes)
-end
-
-function setInputArguments(self, inputArguments)
-  local value = newArgumentsValue(self, inputArguments)
-  local inputArgumentsNode = self:path{"InputArguments"}
-  inputArgumentsNode.Attrs.Value = value
-  self.Nodes:saveNodes({inputArgumentsNode})
-end
-
-function setOutputArguments(self, outputArguments)
-  local value = newArgumentsValue(self, outputArguments)
-  local outputArgumentsNode = self:path{"OutputArguments"}
-  outputArgumentsNode.Attrs.Value = value
-  self.Nodes:saveNodes({outputArgumentsNode})
 end
 
 addField = function (self, browseName, dataType, rank, _) -- luacheck: ignore 212
@@ -633,12 +597,12 @@ local Object = {
   addVariable = addVariable,
   addObject = addObject,
   addFolder = addFolder,
-  addMethod = addMethod,
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
 
   getProperty = getProperty,
   getVariable = getProperty,
   getComponent = getComponent,
-  getMethod = getMethod,
   path = editPath
 }
 
@@ -647,31 +611,39 @@ local ObjectType = {
   addVariable = addVariable,
   addObject = addObject,
   addFolder = addFolder,
-  addMethod = addMethod,
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
 
   getProperty = getProperty,
   getVariable = getProperty,
   getComponent = getComponent,
-  getMethod = getMethod,
   path = editPath
 }
 
 local Variable = {
   addVariable = addVariable,
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
   getVariable = getProperty,
   path = editPath
 }
 
 local VariableType = {
   addVariable = addVariable,
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
   getVariable = getProperty,
   path = editPath
 }
 
 local ReferenceType = {
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
 }
 
 local Structure = {
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
   addField = addField,
   setFields = setFields,
   getField = getField,
@@ -680,14 +652,16 @@ local Structure = {
 }
 
 local Enum = {
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
   setValues = setValues,
   getValues = getValues,
   path = editPath,
 }
 
 local Method = {
-  setInputArguments = setInputArguments,
-  setOutputArguments = setOutputArguments,
+  addReference = addEditableReference,
+  deleteReference = deleteEditableReference,
   path = editPath,
 }
 
@@ -823,7 +797,7 @@ function editor:addEnum(browseName, values, nodeId)
 end
 
 function editor:addObject(browseName, objectType, nodeId, refType)
-  local objects = self:path{"Objects"}
+  local objects = self:path({"Objects"})
   return objects:addObject(browseName, objectType, nodeId, refType)
 end
 
@@ -860,6 +834,17 @@ function editor:findNode(node)
   return newEditNode(self, node)
 end
 
+function editor:addReference(source, target, referenceType, isForward)
+  local sourceNode = toNode(self.Nodes, source)
+  return newEditNode(self, sourceNode):addReference(target, referenceType, isForward)
+end
+
+function editor:deleteReference(
+    source, target, referenceType, isForward, deleteBidirectional)
+  local sourceNode = toNode(self.Nodes, source)
+  return newEditNode(self, sourceNode):deleteReference(target, referenceType, isForward, deleteBidirectional)
+end
+
 editor.getNode = newEditNode
 
 editor.path = editPath
@@ -874,6 +859,22 @@ end
 
 function editor:save()
   self.Nodes:save()
+end
+
+local extensionLoaded, extendBrowser = pcall(require, "opcua.model.browse_ext")
+if extensionLoaded then
+  extendBrowser(editor, Object, ObjectType, Method, {
+    createBaseNode = createBaseNode,
+    createVariableNode = createVariableNode,
+    toNode = toNode,
+    toObjectTypeNode = toObjectTypeNode,
+    addReference = addReference,
+    getChild = getChild,
+    newEditNode = newEditNode,
+    newMethod = newMethod,
+  })
+elseif not tostring(extendBrowser):find("module 'opcua.model.browse_ext' not found:", 1, true) then
+  error(extendBrowser, 0)
 end
 
 return {
