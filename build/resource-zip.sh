@@ -10,12 +10,17 @@ fi
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
 script="$script_dir/luapack.lua"
+bundled_xlua="$script_dir/../tools/linux/xlua"
+# Git checkouts may not preserve executable permission on the bundled tool.
+if [[ -f $bundled_xlua && ! -x $bundled_xlua ]]; then
+    chmod +x -- "$bundled_xlua" 2>/dev/null
+fi
 # PATH can already contain the bundled tool. Keep looking if it cannot run here.
 probe="assert(_VERSION=='Lua 5.5' and os.files and os.stat and require('lpeg'))"
 while IFS= read -r xlua; do
     if "$xlua" -e "$probe" >/dev/null 2>&1; then break; fi
     xlua=
-done < <(printf '%s\n' "$script_dir/../tools/linux/xlua"; type -aP xlua)
+done < <(printf '%s\n' "$bundled_xlua"; type -aP xlua)
 
 if [[ -z $xlua ]]; then
     echo "Warning: no compatible xlua with LPeg. Packaging original Lua files." >&2
