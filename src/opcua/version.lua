@@ -4,6 +4,6 @@ return {
   ProductName = "RealTimeLogic OPCUA",
   ApplicationName = "RealTimeLogic OPCUA",
   ManufacturerName = "RealTimeLogic",
-  Version = "0.16.1",
-  BuildNumber = "152"
+  Version = "0.16.2",
+  BuildNumber = "154"
 }

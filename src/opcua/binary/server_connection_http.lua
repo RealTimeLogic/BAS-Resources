@@ -27,18 +27,6 @@ local WEBSOCKET_SUBPROTOCOL = "opcua+uacp"
 local S = {}
 S.__index = S
 
-local function supportsWebSocketSubprotocol(header)
-  if not header then
-    return true
-  end
-  for token in header:gmatch("[^,]+") do
-    if token:match("^%s*(.-)%s*$") == WEBSOCKET_SUBPROTOCOL then
-      return true
-    end
-  end
-  return false
-end
-
 local function processWebSocket(socket, connection)
   while true do
     local ok, err = pcall(connection.processData, connection)
@@ -130,14 +118,10 @@ function S:processHttp(request, response)
   end
 
   if request:header("Sec-WebSocket-Key") then
-    local protocol = request:header("Sec-WebSocket-Protocol")
-    if not supportsWebSocketSubprotocol(protocol) then
-      response:senderror(400, "Unsupported WebSocket subprotocol")
-      return
-    end
-
+    local offeredProtocols = request:header("Sec-WebSocket-Protocol")
     local socketApi = env and env.ba and env.ba.socket or ba.socket
-    local rawSocket = socketApi.req2sock(request)
+    -- req2sock checks all offers. Omit the selection for clients that send no offer.
+    local rawSocket = socketApi.req2sock(request, offeredProtocols and WEBSOCKET_SUBPROTOCOL)
     if rawSocket then
       local socket = WebSocketSocket.new(rawSocket)
       local connection = BinaryServerConnection.new(
