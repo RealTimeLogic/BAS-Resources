@@ -31,6 +31,7 @@ local xedge={
 local G=_G
 G.xedge=xedge
 local apps={}
+local registering={}
 local appsCfg=xcfg.apps
 local rw=require"rwfile"
 local Dns=require"acme/dns"
@@ -465,7 +466,7 @@ end
 
 
  -- start/stop/restart app by giving it a name and by using appc and io
-local function controlApp(name,appc,io,isStartup)
+local function controlApp(name,appc,io,isStartup,pending)
    local ok,err=true,nil
    if apps[name] then stopApp(name) end
    local env=setmetatable({io=io},{__index=G})
@@ -480,7 +481,7 @@ local function controlApp(name,appc,io,isStartup)
 	 else
 	    dir=ba.create.resrdr(#dn > 0 and dn or nil,appc.priority or 0,io)
 	 end
-	 env.dir=dir
+	 app.dir,env.dir=dir,dir
 	 dir:setfunc(function(_ENV,n)
 	    if n:find"%.x?lua$" then
 	       response:senderror(403, "XLua files cannot be opened using the browser.")
@@ -516,7 +517,7 @@ local function controlApp(name,appc,io,isStartup)
    if err then
       sendErr("%s",err)
       if not appc.url:find"^https?://" then
-	 terminateApp(name)
+	 terminateApp(name,pending)
       else
 	 appc.running=false
       end
@@ -545,6 +546,66 @@ local function manageApp(name,isStartup)
    return controlApp(name,appc,io,isStartup)
 end
 
+-- Identify conflicts without exposing mutable configuration or starting an app.
+-- A stopped application still owns its name, source and HTTP mount.
+local function findOwner(configs,name,url,dirname)
+   for n,c in pairs(configs) do
+      if name and n:lower()==name:lower() then return n,"name" end
+      if url and c.url and c.url:lower():gsub("/+$","")==url:lower():gsub("/+$","") then return n,"url" end
+      if dirname and c.dirname and trim(c.domainname or "")=="" and
+         trim(c.dirname):lower()==dirname:lower() then return n,"dirname" end
+   end
+end
+
+function xedge.appowner(name,url,dirname)
+   if dirname and dirname:lower()=="rtl" then return "Xedge","dirname" end
+   if name then
+      for n in pairs(ios) do if n:lower()==name:lower() then return n,"io" end end
+   end
+   local owner,field=findOwner(appsCfg,name,url,dirname)
+   if owner then return owner,field end
+   return findOwner(registering,name,url,dirname)
+end
+
+-- Register an existing local directory. Unlike the editor's create/update
+-- operation this never replaces or automatically renames an application.
+local function registerApp(cfg)
+   assert(type(cfg)=="table" and type(cfg.name)=="string" and
+          cfg.name:match("^[%w][%w_-]*$"),"Invalid application name")
+   assert(type(cfg.url)=="string" and cfg.url:match("^[%w_-]+/[%w_-]+$"),"Expected IO/directory")
+   assert(cfg.dirname==nil or (type(cfg.dirname)=="string" and cfg.dirname:match("^[%w_-]*$")),
+          "Invalid application mount")
+   assert(cfg.running==nil or type(cfg.running)=="boolean","Invalid running flag")
+   assert(cfg.autostart==nil or type(cfg.autostart)=="boolean","Invalid autostart flag")
+   local name=cfg.name
+   local owner,field=xedge.appowner(name,cfg.url,cfg.dirname)
+   if owner then return nil,field.." already in use by "..owner end
+   local io,_,path=fn2info(cfg.url,true)
+   if not io then return nil,"Unknown application IO" end
+   local st,err=io:stat(path)
+   if not st or not st.isdir then return nil,err or "Application directory not found" end
+   io,err=ba.mkio(io,path)
+   if not io then return nil,err end
+   local nc={name=name,url=cfg.url,dirname=cfg.dirname,running=cfg.running~=false,
+             autostart=cfg.autostart~=false}
+   registering[name]=nc
+   local called,app,msg=pcall(controlApp,name,nc,io,false,true)
+   registering[name]=nil
+   if called and app then
+      -- Startup can yield. Keep this entry out of other configuration saves
+      -- until .preload and all .xlua files have completed successfully.
+      appsCfg[name]=nc
+      local saved,ok,why=pcall(saveCfg)
+      if saved and ok then return true end
+      msg=saved and (why or "Cannot persist Xedge application") or ok
+   elseif not called then
+      msg=app
+   end
+   if apps[name] then terminateApp(name,true) end
+   appsCfg[name]=nil
+   return nil,msg or "Cannot start Xedge application"
+end
+
 local function newAppCfg(cfg)
    local name=cfg.name or "APP"
    local ix,n=0,name
@@ -552,7 +613,7 @@ local function newAppCfg(cfg)
       ix=ix+1
       n=sfmt("%s-%d",name,ix)
    end
-   while appsCfg[n] do
+   while appsCfg[n] or registering[n] do
       ix=ix+1
       n=sfmt("%s-%d",name,ix)
    end
@@ -873,6 +934,7 @@ local function appsInit(cfg)
    local alist={}
    for name,appc in pairs(cfg.apps) do
       appc.name=name
+      if appc.autostart==false then appc.running=false end
       appsCfg[name]=appc
       tinsert(alist,appc)
    end
@@ -914,6 +976,7 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    onAuth=onAuth or function() end
    tldir=_tldir
    acmeIo=_acmeIo
+   xedge.registerapp = rwCfgFile and registerApp
    saveCfg = rwCfgFile and function() return rwCfgFile(xcfg) end or function() return true end
    local cfg=rwCfgFile and rwCfgFile() or {apps={}}
    ios=ba.io()
@@ -1571,4 +1634,35 @@ local function onunload()
    for name,app in pairs(apps) do if(app.running) then stopApp(name) end end
 end
 
-return xinit,onunload
+-- Both hosts store an encrypted configuration blob. Stage it beside the
+-- original so a short write cannot destroy the other app registrations.
+local function configFile(io,name)
+   local tmp,bak=name..".tmp",name..".bak"
+   return function(data)
+      local ok,err
+      if not data then
+         if not io:stat(name) and io:stat(bak) then io:rename(bak,name) end
+         data,err=rw.file(io,name)
+         log("Configuration file: %s: %s",io:realpath(name),data and "loaded" or err)
+         return data
+      end
+      local exists=io:stat(name)
+      ok,err=rw.file(io,tmp,data)
+      if ok and exists then
+         if io:stat(bak) then ok,err=io:remove(bak) end
+         if ok then ok,err=io:rename(name,bak) end
+      end
+      if ok then
+         ok,err=io:rename(tmp,name)
+         if exists then
+            if ok then io:remove(bak) else io:rename(bak,name) end
+         end
+      end
+      if ok then return true end
+      io:remove(tmp)
+      log("Cannot save %s: %s",io:realpath(name),err or "?")
+      return nil,"Cannot save Xedge configuration: "..tostring(err)
+   end
+end
+
+return xinit,onunload,configFile

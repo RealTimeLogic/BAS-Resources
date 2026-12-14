@@ -11,33 +11,17 @@ env=setmetatable({require=function(name)
    modules[name]=m or true
    return modules[name]
 end},{__index=_ENV})
-local xinit
-xinit,onunload=io:dofile(".lua/xedge.lua",env)
+local xinit,configFile
+xinit,onunload,configFile=io:dofile(".lua/xedge.lua",env)
 local symmetric=ba.crypto.symmetric
 
 local function cfgIo(key)
-   local log=xedge.log
    -- Fetch Xedge Config (xc) from mako.conf
    local xc = require"loadconf".xedge or {}
    local cfgio = xc.ioname and ba.openio(xc.ioname) or ba.openio"home"
    assert(cfgio)
-   local cfgname = xc.cfgname or "xcfg.bin"
-   local rw=require"rwfile"
+   local rwCfgFile=configFile(cfgio,xc.cfgname or "xcfg.bin")
    local jencode,jdecode=ba.json.encode,ba.json.decode
-   local function rwCfgFile(cdata)
-      local ok,err
-      if not cdata then
-	 cdata,err=rw.file(cfgio,cfgname)
-	 log("Configuration file: %s: %s",
-	     cfgio:realpath(cfgname),cdata and "loaded" or err)
-	 return cdata
-      end
-      ok,err=rw.file(cfgio,cfgname,cdata)
-      if not ok then
-	 log("Cannot save %s: %s",cfgio:realpath(cfgname),err)
-      end
-      return ok
-   end
    local function enc(cfg)
       local iv=ba.rndbs(12)
       local gcmEnc=symmetric("GCM",key,iv)

@@ -50,6 +50,43 @@ substitute for protecting the root or controlling which Lua code may request
 derivations. Keep the original device identity and derivation label through
 updates when retaining encrypted configuration.
 
+## Register an existing directory
+
+Xedge exposes `xedge.registerapp(cfg)` when the host provides persistent
+configuration storage. Use it to make an existing directory a managed
+application. Xedge owns the registration. The caller owns the files.
+
+```lua
+-- Start a tested directory app at /pump/ and restore it at the next boot.
+local ok,err=xedge.registerapp{
+   name="PumpController",url="disk/PumpController",dirname="pump",
+   running=true,autostart=true
+}
+if not ok then trace(err) end
+```
+
+The required table `cfg` has these fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string, required | Unique app name. Start with a letter or digit. Letters, digits, underscores and hyphens are allowed. |
+| `url` | string, required | Named IO and one existing directory, separated by `/`. Both parts allow letters, digits, underscores and hyphens. Use `home/PumpController` on Mako. |
+| `dirname` | string, optional | One HTTP segment using those characters, `""` for root, or omit for a background app. |
+| `running` | boolean, optional | Start immediately. Defaults to true. A stopped app remains stopped on boot. |
+| `autostart` | boolean, optional | Resume a running app on boot. Defaults to true. |
+
+Invalid argument types or syntax raise a Lua error. A successful registration
+returns `true`. A conflict, IO error, startup failure or configuration failure
+returns `nil` and an error string. The operation never chooses a different
+name, replaces another registration or deletes the directory.
+
+Use `xedge.appowner(name,url,dirname)` to check for conflicts first. Each
+argument is an optional string with the meaning above. Omit a check with
+`nil`. The result is the owner's name and a matching field (`"name"`,
+`"url"`, `"dirname"` or `"io"`), both strings, or no values when free.
+Checks ignore case and include stopped and pending registrations, named IOs
+and the reserved `rtl` mount. This lookup covers Xedge-managed applications.
+
 ## Xedge internal data structure:
 ```
 xedge:
