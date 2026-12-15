@@ -159,6 +159,7 @@ function H:read(size)
    return nil,e1,e2,e3
 end
 function H:cipher() return self.raw:cipher() end
+function H:tlsinfo() return self.raw:tlsinfo() end
 function H:trusted() return self.raw:trusted() end
 function H:sockname() return self.raw:sockname() end
 function H:peername() return self.raw:peername() end
