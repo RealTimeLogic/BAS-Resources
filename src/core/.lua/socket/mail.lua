@@ -140,7 +140,8 @@ end
 
 local mailM = { __index = {} }
 
-function mailM.__index:send(t)
+-- Unstuffed MIME source. Only a submission API that routes by headers needs Bcc.
+function socket.mailmessage(t,includeBcc)
    checkAttr(t, "subject")
    checkAttr(t, "from")
    checkAttr(t, "to")
@@ -150,6 +151,7 @@ function mailM.__index:send(t)
 	 from=addrHeader(t.from),
 	 to=addrHeader(t.to),
 	 cc=addrHeader(t.cc),
+         bcc=includeBcc and addrHeader(t.bcc) or nil,
 	 subject=t.subject
       }
    }
@@ -195,18 +197,24 @@ function mailM.__index:send(t)
    if t.attach then
       attach(mainmsg.body,t.attach)
    end
+   return smtp.message(mainmsg),mainmsg.headers["content-transfer-encoding"]=="8bit"
+end
+
+function mailM.__index:send(t)
+   local source,eightbit=socket.mailmessage(t)
    local mt={
       from=addrSmtp(t.from),
       rcpt=addrSmtpT(t.to),
-      source=smtp.message(mainmsg),
+      source=source,
       server=self.server,
       port=self.port,
       user=self.user,
       password=self.password,
+      xoauth2=self.xoauth2,
+      peername=self.peername,
       shark=self.shark,
       starttls=self.starttls,
-      ["8bit"] = mainmsg.headers["content-transfer-encoding"] == "8bit"
-	 and true or false
+      ["8bit"]=eightbit
    }
    addrSmtpT(t.cc, mt.rcpt)
    addrSmtpT(t.bcc, mt.rcpt)

@@ -27,6 +27,26 @@ unpacking the files onto disk.
 | Standalone Xedge | Shared files from `src/core` and Xedge files from [src/xedge](src/xedge) | The firmware build embeds `Xedge.zip` so the device can start Xedge without a separate resource file. |
 | Xedge running on Mako | Xedge application files from `src/xedge` | Mako loads this edition of `Xedge.zip` as an application, runs its `.preload` script, and supplies the shared libraries. |
 
+### OAuth 2.0 and OpenID Connect
+
+Start with the [OAuth 2.0 and OpenID Connect tutorial](https://realtimelogic.com/ba/doc/en/OAuth2.html)
+or look up the [Lua API](https://realtimelogic.com/ba/doc/en/lua/oauth2.html).
+Use [`require"oauth2"`](src/core/.lua/oauth2.lua) for access to an API.
+The client [renews grants on demand](https://realtimelogic.com/ba/doc/en/lua/oauth2.html#grants) and can resume
+an unattended grant from a protected store supplied by the application.
+For user sign-in, use [`require"oauth2/oidc"`](src/core/.lua/oauth2/oidc.lua)
+or the [Microsoft Entra adapter](src/core/.lua/oauth2/entra.lua). The host
+decides which verified identities may use its resources.
+
+For [SMTP XOAUTH2](https://realtimelogic.com/ba/doc/en/lua/oauth2.html#smtp), pass
+the sender's grant through a token supplier to `socket.mail` or `socket.smtp`.
+The SMTP client checks TLS and server capabilities before calling the supplier.
+
+Build hosted Xedge and `mako.zip` from the same checkout. Mako must supply
+all three modules. Use `appreq` for an application's private modules.
+Xedge keeps its [administrator and provider settings](doc/Xedge-REST-API.md#openid)
+in the host and loads the shared clients only when needed.
+
 ## How standalone Xedge gets its files
 
 1. The resource build combines the shared and Xedge files in `Xedge.zip`.

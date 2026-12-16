@@ -1,13 +1,19 @@
 <?lsp
-local hasUserDb,sso=xedge.hasUserDb()
+local hasUserDb,sso,testSso=xedge.hasUserDb()
+response:setheader("Cache-Control","no-store")
+response:setheader("Referrer-Policy","no-referrer")
+local function esc(s)
+   return (s:gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"))
+end
 
-------------------------------------------------------------
 local function doIdErr(secretErr,recovery)
 ?>
 <div class="center">
-   <div class="alert"><p>Login failed: <?lsp=secretErr?></p></div>
+   <div class="alert"><p>Login failed: <?lsp=esc(secretErr)?></p></div>
    <form method="post" class="form" style="width:100%;" autocomplete="off">
      <input name="recovery" type="hidden" value="<?lsp=recovery?>" />
+     <div class="frow"><input name="operator" required placeholder="Local administrator"/></div>
+     <div class="frow"><input name="password" type="password" required placeholder="Local password"/></div>
      <div class="frow">
       <input name="secret" type="password" maxlength="512" required placeholder="Enter new client secret value" />
      </div>
@@ -20,33 +26,23 @@ local function doIdErr(secretErr,recovery)
 <?lsp
 end
 
-------------------------------------------------------------
 local function emitLogin(err,ssoErrCodes,recovery,status)
-   local idErr
    if ssoErrCodes then
-      -- https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes
-      local idErrs={
-	 [7000215]="The client secret key is invalid/unknown",
-	 [7000222]="The client secret key has expired",
-	 [700025]="The Microsoft Entra redirect URI must be registered under the Web platform, not Single-page application"
+      local errors={
+         [7000215]="Invalid client secret",
+         [7000222]="The client secret has expired",
+         [700025]="Register the Entra redirect URI under the Web platform"
       }
       for _,code in ipairs(ssoErrCodes) do
-	 idErr=idErrs[code]
-	 if idErr then
-	    if recovery and (code == 7000215 or code == 7000222) then
-	       doIdErr(idErr,recovery)
-	       return
-	    end
-	    err=idErr
-	    break
-	 end
+         if errors[code] then err=errors[code] break end
       end
    end
+   if recovery and hasUserDb then return doIdErr(err,recovery) end
 ?>
 <div class="center">
   <?lsp if err then ?>
-   <div class="<?lsp=status == "starting" and "login-status" or "alert"?>"><p><?lsp=status == "starting" and "" or "Login failed: "?><?lsp=err?></p></div>
-  <?lsp end if hasUserDb and not ssoErrCodes then ?>
+   <div class="<?lsp=status == "starting" and "login-status" or "alert"?>"><p><?lsp=status == "starting" and "" or "Login failed: "?><?lsp=esc(err)?></p></div>
+  <?lsp end if hasUserDb then ?>
    <form method="post" class="form" style="width:100%;">
      <input type="hidden" name="locallogin"/>
      <div class="frow">
@@ -59,13 +55,17 @@ local function emitLogin(err,ssoErrCodes,recovery,status)
    </form>
   <?lsp
   end
-  if hasUserDb and sso and not ssoErrCodes then response:write'<div class="or">- OR -</div>' end
+  if hasUserDb and sso then response:write'<div class="or">- OR -</div>' end
   if sso then
   ?>
 <button id="sso" type="submit">
    <div class="frow">
+<?lsp if sso.label then ?>
+<span>Sign in with <?lsp=esc(sso.label)?></span>
+<?lsp else ?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 23 23"><path fill="#252526" d="M0 0h23v23H0z"/><path fill="#f35325" d="M1 1h10v10H1z"/><path fill="#81bc06" d="M12 1h10v10H12z"/><path fill="#05a6f0" d="M1 12h10v10H1z"/><path fill="#ffba08" d="M12 12h10v10H12z"/></svg>
 <span>Sign in with Microsoft</span>
+<?lsp end ?>
    </div>
 </button>
   <?lsp end ?>
@@ -73,13 +73,9 @@ local function emitLogin(err,ssoErrCodes,recovery,status)
 <?lsp
 end
 
-
-------------------------------------------------------------
 local function emitOK()
    response:write'<script>authenticated();</script>'
 end
-
-------------------------------------------------------------
 
 if not xedge.authenticator then
    emitOK()
@@ -87,71 +83,66 @@ if not xedge.authenticator then
 end
 
 local data=request:data()
-local trim=xedge.trim
-for k,v in pairs(data) do data[k]=trim(v) end
+if request:method()=="GET" then
+   local callback=data.code or data.error
+   local test=testSso and (callback or data.test) and testSso(request,not callback)
+   if test=="redirect" then return end
+   if test=="starting" then
+      response:write'<meta http-equiv="refresh" content="2"><p>Connecting to the provider...</p>'
+      return
+   end
+   if test=="done" then response:sendredirect"/rtl/login/?tested=1" return end
+   if data.tested or data.test and not callback then
+      response:write'<p>Return to Authentication settings.</p><script>window.close()</script>'
+      return
+   end
+end
 
-local action
+local function password(name)
+   if name and data.password then
+      local hash,max,recycle=xedge.authuser:getpwd(name)
+      if hash and hash==xedge.ha1(name,data.password) then return true,max,recycle end
+   end
+end
+
+local function login(name,max,recycle)
+   if request:login(name,max,recycle)~=true then return "Too many authenticated users" end
+   request:session().xadmin=true
+end
+
 local session=request:session()
-local function tooMany() emitLogin("Too many authenticated users") end
-if request:method() == "POST" then
-   if data.recovery and sso then
-      local ok,err,recovery,status=sso.rotate(request,data.secret,data.expires,data.recovery)
-      if ok then
-	 action=function() end
-      elseif recovery then
-	 action=function() doIdErr(err,recovery) end
-      else
-	 action=function() emitLogin(err,nil,nil,status) end
-      end
-   elseif data.locallogin then
-      if hasUserDb then
-	 local uname,pwd=data.username,data.password
-	 local ha1,maxusers,recycle=xedge.authuser:getpwd(uname)
-	 if ha1 and ha1 == xedge.ha1(uname,pwd) then
-	    if request:login(uname,maxusers,recycle) then
-	       request:session().xadmin=true
-	       action=emitOK
-	    else
-	       action = tooMany
-	    end
-	 else
-	    action = function() emitLogin"Invalid credentials" end
-	 end
-      else
-	 action=emitOK -- fail
-      end
-   else
-      action=emitOK -- fail
+local ok,err,codes,recovery,status
+if request:method()=="POST" then
+   if hasUserDb and data.recovery and sso and sso.rotate then
+      if not password(data.operator) then response:senderror(403) return end
+      ok,err,recovery,status=sso.rotate(request,data.secret,data.expires,data.recovery)
+      if ok then return end
+   elseif hasUserDb and data.locallogin then
+      local valid,max,recycle=password(data.username)
+      if valid then
+         err=login(data.username,max,recycle)
+         ok=not err
+      else err="Invalid credentials" end
    end
-else
-   if sso and (data.code or data.error) then
-      local header,payload,ecodes,recovery=sso.login(request)
-      session=session or request:session(true)
-      if header then
-	 if request:login(payload.tid..":"..payload.oid,2,false) then
-	    session.xadmin=true
-	 else
-	    session.msSsoResult={err="Too many authenticated users"}
-	 end
-      else
-	 session.msSsoResult={err=payload,codes=ecodes or {},recovery=recovery}
-      end
-      response:sendredirect"/rtl/login/"
-      action=function() end
-   elseif session and session.msSsoResult then
-      local result=session.msSsoResult
-      session.msSsoResult=nil
-      action=function() emitLogin(result.err,result.codes,result.recovery) end
-   elseif request:user() then
-      action=(hasUserDb or sso) and not request:session().xadmin and emitLogin or emitOK
-   elseif data.sso and sso then
-      local ok,err,_,status=sso.sendredirect(request)
-      action=ok and function() end or function() emitLogin(err,nil,nil,status) end
-   elseif hasUserDb or sso then
-      action=emitLogin
-   else
-      action=emitOK -- fail
-   end
+elseif sso and (data.code or data.error) then
+   local header,payload
+   header,payload,codes,recovery=sso.login(request)
+   if header then err=login(sso.account or payload.tid..":"..payload.oid,2,false)
+   else err=payload end
+   if err then request:session(true).ssoResult={err,codes,recovery} end
+   response:sendredirect"/rtl/login/"
+   return
+elseif session and session.ssoResult then
+   local result=session.ssoResult
+   session.ssoResult=nil
+   err,codes,recovery=result[1],result[2],result[3]
+elseif request:user() then
+   ok=session and session.xadmin
+elseif data.sso and sso then
+   ok,err,codes,status=sso.sendredirect(request)
+   if ok then return end
+elseif not hasUserDb and not sso then
+   err="SSO is unavailable. Contact the administrator."
 end
 ?>
 <!DOCTYPE html>
@@ -164,7 +155,7 @@ end
 <style>
 .login-frame h2 {font: normal bold 20px/30px sans-serif; text-align: center; padding: 10px; color: #FFF; }
 .center {display: flex;justify-content: center;align-items: center;flex-direction:column-reverse;height: calc(100vh - 30px - 20px);grid-gap:10px;}
-#sso {width:220px;padding:10px 12px;box-shadow: 0px 0px 7px;background: #000;color:#fff;font-size: 15px;line-height: 23px;}
+#sso {max-width:90%;overflow-wrap:anywhere;padding:10px 12px;box-shadow: 0px 0px 7px;background: #000;color:#fff;font-size: 15px;line-height: 23px;}
 #sso:hover {background: #2F2F2F;}
 #sso .frow{gap: 12px; margin: 0;}
 #sso svg {max-height:20px}
@@ -189,13 +180,8 @@ addEventListener("DOMContentLoaded",()=>{
   if(!b) return;
   b.addEventListener("click",()=>{
     if(w) return;
-    let width = 500;
-    let height = 600;
-    let left = (screen.width / 2) - (width / 2);
-    let top = (screen.height / 2) - (height / 2);
-    let options = 'toolbar=no, location=no, directories=no, status=no, menubar=no, scrollbars=yes, resizable=yes, copyhistory=no, ' +
-      'width=' + width + ', height=' + height + ', top=' + top + ', left=' + left;
-    w=window.open("./?sso=", 'Sign in with Microsoft', options);
+    w=window.open("./?sso=","XedgeSignIn","popup,width=500,height=600,left="+
+      (screen.width-500)/2+",top="+(screen.height-600)/2);
     if(!w) return;
     let i = setInterval(function() {
       if(w.closed) {
@@ -210,6 +196,6 @@ addEventListener("DOMContentLoaded",()=>{
 </head>
 <body class="login-frame">
 <h2>Login</h2>
-<?lsp action() ?>
+<?lsp if ok then emitOK() else emitLogin(err,codes,recovery,status) end ?>
 </body>
 </html>

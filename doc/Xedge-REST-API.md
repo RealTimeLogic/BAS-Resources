@@ -216,6 +216,11 @@ Unless noted otherwise, parameters are URL-encoded strings and responses are
 JSON. A successful response normally contains `ok: true`. Some discovery
 commands intentionally return an array instead of an object.
 
+For authentication settings, POST `application/x-www-form-urlencoded` to
+`/rtl/private/command.lsp` with `cmd` in the body. Include the
+`X-Requested-With: XMLHttpRequest` header. Keep passwords, client secrets
+and test tickets out of URLs.
+
 An unknown command returns:
 
 ```json
@@ -341,7 +346,8 @@ when no template exists.
   one configured user or an empty
   string.
 - With required **string name** and **string pwd**, creates or updates the user's digest credential. An
-  empty password removes the user. The update response is `{"ok":true}`.
+  empty password removes the user. Unlink a generic OpenID Connect account
+  before deleting its local administrator. The update response is `{"ok":true}`.
 
 #### `pn2url`
 
@@ -382,29 +388,46 @@ response object alongside **boolean ok**, including the configured password.
 
 #### `openid`
 
-With no fields other than `cmd`, returns **boolean ok** and **object data**,
-containing stored Microsoft Entra OpenID settings or an empty object. This is
-an administrative response that includes the configured secret.
+With only `cmd=openid`, returns **boolean ok** and **object data**. The
+object is empty when single sign-on (SSO) is off. Otherwise it contains
+the active registration, including `provider`, `client_id`, `redirect_uri`
+and the provider-specific fields below. The client secret is write-only.
+An existing tenant registration without `provider` selects `entra`.
 
-To configure SSO, supply these strings:
+Sign in as an Xedge administrator before making changes. POST `action=test`
+with these string fields. Xedge derives `redirect_uri` from the request
+origin plus `/rtl/login/`. Register this exact URL with the provider.
+Use HTTPS except for development on `http://localhost`.
 
-- **string tenant** and **string client_id**: required, each longer than
-  20 characters.
-- **string client_secret**: required, longer than 10 characters.
-- **string client_secret_expires**: required valid expiration date. A
-  `YYYY-MM-DD` date means the end of that day in UTC.
+| Field | Value |
+| --- | --- |
+| `provider` | `entra` for Microsoft Entra ID or `oidc` for OpenID Connect |
+| `client_id`, `client_secret` | Required for a new registration. A blank secret reuses the saved value only for the same provider, client, tenant or issuer, trusted origins and callback. |
+| `tenant`, `client_secret_expires` | Entra tenant GUID and secret expiration date in `YYYY-MM-DD` format, through the end of the UTC day |
+| `issuer`, `account` | Exact HTTPS issuer and existing local administrator for `oidc` |
+| `label`, `origins` | Optional `oidc` sign-in button name and comma-separated list of additional trusted HTTPS origins. Include only origins trusted to receive the client secret. |
 
-The server derives `redirect_uri` from the request origin plus `/rtl/login/`.
-HTTPS is required except for `http://localhost` development. The redirect URI
-must also be registered in Microsoft Entra. Initialization or save failure
-returns **boolean ok** false and **string err**, restoring the prior in-memory
-configuration. Success returns `{"ok":true}`.
+1. Keep the returned `data.ticket` string in memory. Open
+   [`/rtl/login/?test=1`](../src/xedge/login/index.lsp) in the same browser
+   session. Only one test can run at a time. Starting another replaces it.
+2. After the popup closes, POST `action=result` with `ticket`. Check the
+   returned `data`. For `oidc`, verify the exact `issuer` and `subject`
+   before linking them to `account`. The test grants no new privileges.
+   Entra keeps the existing tenant policy and `tid:oid` user identity.
+3. POST `action=approve` or `action=cancel` with the same `ticket` within
+   ten minutes. Success returns `{"ok":true}`. A failed test or save leaves
+   the previous registration active. Errors return `ok=false` and `err`.
 
-To disable SSO, send `tenant`, `client_id`, and `client_secret` together as
-empty strings. An empty secret by itself does not remove the configuration.
-Login-page credential recovery is handled separately by
-[ms-sso.lua](../src/xedge/.lua/ms-sso.lua) and
-[login/index.lsp](../src/xedge/login/index.lsp).
+POST `action=disable` to turn off SSO. At least one local user must remain.
+Sending empty `tenant`, `client_id` and `client_secret` together without an
+action also disables SSO. The [Xedge adapter](../src/xedge/.lua/xedge-sso.lua)
+owns registration changes. [Entra recovery](../src/core/.lua/oauth2/entra.lua)
+through the login page requires local administrator credentials.
+
+#### `logout`
+
+POST `cmd=logout` to end the current Xedge session. Returns `{"ok":true}`.
+The browser may still have a session with the identity provider.
 
 #### `elog`
 

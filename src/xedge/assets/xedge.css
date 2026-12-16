@@ -81,6 +81,10 @@ fieldset legend {
   font-weight: bold;
   letter-spacing: 1px;
 }
+#provider {width:100%;padding:.45em;color:var(--body);background:var(--inputbg);border:1px solid var(--border);border-radius:4px}
+#ssoInfo,#ssoResult {white-space:pre-line;overflow-wrap:anywhere;line-height:1.5}
+#ssoResult:not(:empty) {padding:.7em;background:var(--inputbg);border-left:3px solid var(--green)}
+#ssoDisable,#signOut {background:transparent;color:var(--body);border-color:var(--border)}
 fieldset input[type="radio"] {
   margin-right: 1em;
   margin-left: .5em;

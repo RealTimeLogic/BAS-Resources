@@ -14,7 +14,7 @@ local ios,dio=ba.io(),ba.openio"disk"
 local noDiskCfg=false
 local loadPlugins -- funcs
 local gc=collectgarbage
-local sso,saveCfg,rtld,tldir,dir404,insRtld
+local saveCfg,rtld,tldir,dir404,insRtld
 
 local function log(fmt,...)
    local msg=sfmt("Xedge: "..fmt, ...)
@@ -882,7 +882,7 @@ end
 
 local installAuth -- function is: installOrSetAuth() or setdb()
 local function installOrSetAuth()
-   if not next(xcfg.userdb) and not sso then return end
+   if not next(xcfg.userdb) and not xcfg.openid then return end
    local ju=ba.create.jsonuser()
    local function setdb()
       if next(xcfg.userdb) then
@@ -890,7 +890,7 @@ local function installOrSetAuth()
 	 if ju:set(xcfg.userdb) then return true end
 	 log"Invalid user database. Authenticator not installed"
 	 xcfg.userdb={} -- reset
-      elseif not sso then
+      elseif not xcfg.openid then
 	 xedge.prd:unlink()
 	 tldir:setauth()
 	 xedge.appsd:setauth()
@@ -923,14 +923,18 @@ local function installOrSetAuth()
 end
 installAuth=installOrSetAuth
 
+-- Load the settings code only at boot with SSO enabled or during setup.
+local sso={}
+local function openid(cmd,d)
+   if sso.command then return sso.command(cmd,d) end
+   if d and not xcfg.openid and not d.action and not d.client_id then return cmd:json{ok=true,data={}} end
+   return assert(xedge.aio:loadfile(".lua/xedge-sso.lua",_ENV))(sso,xcfg,saveCfg,cmd,d)
+end
+
 --Used by /rtl/login/
-function xedge.hasUserDb() return (next(xcfg.userdb) and true or false),sso end
+function xedge.hasUserDb() return next(xcfg.userdb)~=nil,sso.current,sso.test end
 
 local function appsInit(cfg)
-   if cfg.userdb then
-      local ud=xcfg.userdb
-      for name,data in pairs(cfg.userdb) do ud[name]=data end
-   end
    local alist={}
    for name,appc in pairs(cfg.apps) do
       appc.name=name
@@ -942,34 +946,6 @@ local function appsInit(cfg)
       return (a.startprio == nil and 100 or a.startprio) < (b.startprio == nil and 100 or b.startprio)
    end)
    for _,appc in ipairs(alist) do manageApp(appc.name,true) end
-end
-
-local function ssoInit()
-   local id=xcfg.openid
-   if sso then
-      sso.close()
-      sso=nil
-   end
-   if not id then return true end
-   if not id.redirect_uri then return nil,"Save the OpenID settings to set the redirect URI" end
-   local function ssoLog(message)
-      xedge.elog({ts=true},"SSO: %s",message)
-   end
-   local function notify(event)
-      ssoLog(event.kind..": "..event.message..
-             (event.expires and " Expiration: "..event.expires or ""))
-   end
-   local function savecredential(secret,metadata)
-      id.client_secret=secret
-      id.client_secret_expires=metadata.expires
-      return saveCfg()
-   end
-   local mod=require"ms-sso"
-   local ok,value=pcall(mod.init,id,{log=ssoLog,notify=notify,
-                                    savecredential=savecredential})
-   if not ok then return nil,value end
-   sso=value
-   return true
 end
 
 local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
@@ -1020,8 +996,7 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    xcfg.openid=cfg.openid
    if "table" == type(cfg.elog) then  xcfg.elog=cfg.elog end
    smtp=xcfg.smtp
-   local ssoOK,ssoErr=ssoInit()
-   if not ssoOK then log("Cannot initialize SSO: %s",ssoErr) end
+   xcfg.userdb=cfg.userdb or {}
    rtld:insert(tldir)
    elogInit()
    local lockDir -- Scan and look for writable DAV lock dir.
@@ -1036,6 +1011,9 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    rtld:insert(appsd,true)
    xedge.appsd=appsd
    xedge.aio=aio
+   if xcfg.openid then openid() end
+   -- Protect configured hosts before any app starts, even if discovery fails.
+   installAuth()
 
    -- The default 404 handler
    local davm={PROPFIND=true,OPTIONS=true}
@@ -1054,7 +1032,7 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
 	 saveCfg()
 	 installAuth()
       end
-      ba.thread.run(function() appsInit(cfg) installAuth() onAuth(setUser) end)
+      ba.thread.run(function() appsInit(cfg) onAuth(setUser) end)
       if dio and (os.time()+86400) > xedge.compileTime then startAcmeDns() end
    else
       noDiskCfg=true
@@ -1265,15 +1243,23 @@ local commands={
    end,
    credentials=function(cmd,data)
       if data.name then
+         if data.name=="" or not data.pwd then return cmd:json{err="Enter an administrator name."} end
+         local old=xcfg.userdb[data.name]
 	 if #data.pwd > 0 then
 	    local pwd=xedge.ha1(data.name,data.pwd)
 	    xcfg.userdb[data.name]={pwd={pwd},roles={},maxusers=2}
 	 else
+            if xcfg.openid and xcfg.openid.account==data.name then
+               return cmd:json{err="Unlink this administrator from SSO first."}
+            end
 	    xcfg.userdb[data.name]=nil -- delete
 	 end
-	 saveCfg()
+         if not saveCfg() then
+            xcfg.userdb[data.name]=old
+            return cmd:json{err="Cannot save configuration"}
+         end
 	 installAuth()
-	 cmd:json{ok=true}
+	 return cmd:json{ok=true}
       end
       local name = next(xcfg.userdb) or ""
       cmd:json{ok=true,data={name=name}}
@@ -1346,52 +1332,11 @@ local commands={
       end
       cmd:json(rsp)
    end,
-   openid=function(cmd,d)
-      local rsp={ok=true}
-      local id=xcfg.openid
-      d.cmd=nil
-      if next(d) then -- not empty
-	 local old=t2s(id)
-	 local new=t2s(d)
-	 if old ~= new or not id then
-	    if d.tenant and d.client_id and d.client_secret then
-	       if #d.tenant==0 and #d.client_id==0 and #d.client_secret==0 then
-		  xcfg.openid=nil
-		  ssoInit()
-		  saveCfg()
-		  installAuth()
-	       elseif #d.tenant > 20 and #d.client_id > 20 and #d.client_secret > 10 and
-		      #(d.client_secret_expires or "") > 0 then
-		  local origin=cmd:url():match"^https?://[^/]+"
-		  local redirect_uri=origin and origin.."/rtl/login/"
-		  if redirect_uri and
-		     (redirect_uri:match"^https://" or redirect_uri:match"^http://localhost[:/]") then
-		     d.redirect_uri=redirect_uri
-		     local previous=xcfg.openid
-		     xcfg.openid=d
-		     local ok,err=ssoInit()
-		     if ok and saveCfg() then
-			installAuth()
-		     else
-			xcfg.openid=previous
-			ssoInit()
-			rsp.ok,rsp.err=false,err or "Cannot save configuration"
-		     end
-		  elseif redirect_uri then
-		     rsp.ok,rsp.err=false,
-			"Single Sign On requires HTTPS. Open Xedge using a secure HTTPS URL and try again."
-		  else
-		     rsp.ok,rsp.err=false,"Cannot determine the redirect URI"
-		  end
-	       else
-		  rsp.ok,rsp.err=false,"Invalid data"
-	       end
-	    end
-	 end
-      else
-	 rsp.data=id or {}
-      end
-      cmd:json(rsp)
+   openid=openid,
+   logout=function(cmd)
+      if cmd:method()~="POST" then return cmd:senderror(405) end
+      cmd:logout()
+      cmd:json{ok=true}
    end,
    elog=function(cmd,d)
       local maxbuf,maxtime = math.tointeger(d.maxbuf), math.tointeger(d.maxtime)
@@ -1629,7 +1574,8 @@ loadPlugins=function()
 end
 
 local function onunload()
-   if sso then sso.close() end
+   if sso.cancel then sso.cancel() end
+   if sso.current then sso.current.close() end
    closeAcme()
    for name,app in pairs(apps) do if(app.running) then stopApp(name) end end
 end

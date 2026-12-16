@@ -36,23 +36,41 @@ ZONE = "-0000"
 -----------------------------------------------------------------------------
 local metat = { __index = {} }
 
-function metat.__index:greet(domain)
-    self.try(self.tp:check("2.."))
-    self.try(self.tp:command("EHLO", domain or DOMAIN))
-    return socket.skip(1, self.try(self.tp:check("2..")))
- end
+local function ehlo(self,domain)
+   self.try(self.tp:command("EHLO",domain or DOMAIN))
+   local _,reply=self.try(self.tp:check("250"))
+   self.ext,self.xoauth2={},nil
+   -- Skip a multiline greeting, but keep support for a lone "250 STARTTLS".
+   local lines=reply:sub(4,4)=="-" and reply or "\n"..reply
+   for name,v in lines:gmatch("\n250[ %-]([%w%-]+)([^\n]*)") do
+      local k=name:upper()
+      if v=="" or v:find("^[ \t]") or k=="AUTH" and v:sub(1,1)=="=" then
+         self.ext[k]=tonumber(v) or true
+         if k=="AUTH" then
+            for m in v:gsub("^=",""):gmatch("%S+") do
+               if m:upper()=="XOAUTH2" then self.xoauth2=true end
+            end
+         end
+      end
+   end
+   return reply
+end
 
+function metat.__index:greet(domain)
+   self.try(self.tp:check("2.."))
+   return ehlo(self,domain)
+end
 
 function metat.__index:upgrade(shark)
+   self.ext,self.xoauth2=nil,nil
    self.try(self.tp:upgrade(shark or base.ba.sharkclient()))
 end
 
 function metat.__index:starttls(domain,shark)
    self.try(self.tp:command("STARTTLS"))
-   socket.skip(1, self.try(self.tp:check("2..")))
-   self.try(self.tp:upgrade(shark))
-   self.try(self.tp:command("EHLO", domain or DOMAIN))
-   return socket.skip(1, self.try(self.tp:check("2..")))
+   self.try(self.tp:check("220"))
+   self:upgrade(shark)
+   return ehlo(self,domain)
 end
 
 
@@ -98,7 +116,47 @@ function metat.__index:plain(user, password)
     return self.try(self.tp:check("2.."))
 end
 
-function metat.__index:auth(user, password, ext)
+local function oauth(self,user,password,token)
+   local tp,try=self.tp,self.try
+   try(password==nil and type(user)=="string" and #user<=512 and user:match("^[^%s%c]+$"),
+       "Invalid XOAUTH2 settings")
+   local c=tp:getcontrol()
+   local sock=c.sock and c:sock()
+   local host=self.peer
+   try(type(host)=="string" and host:match("^[^%s%c]+$") and sock and sock.trusted and sock:trusted(host)==true,
+       "XOAUTH2 requires trusted TLS")
+   try(self.xoauth2,"XOAUTH2 not supported")
+   if type(token)=="function" then
+      local ok,value=pcall(token)
+      token=ok and value
+   end
+   try(type(token)=="string" and #token<=16384 and token:match("^[%w._~+/-]+=*$"),
+       "XOAUTH2 token unavailable")
+   local data=mime.b64("user="..user.."\1auth=Bearer "..token.."\1\1")
+   -- RFC 4954: omit the initial response when AUTH would exceed 512 bytes.
+   local short=#data+15<=512
+   local err="XOAUTH2 authentication failed"
+   try(tp:command("AUTH",short and "XOAUTH2 "..data or "XOAUTH2"),err)
+   local code,msg=tp:check("...")
+   if not short then
+      try(code==334,err)
+      if msg:match("^334 ?$") then
+         try(tp:credentialcmd(data),err)
+         code=tp:check("...")
+      end
+   end
+   -- A provider error challenge requires an empty response. Never echo
+   -- diagnostics, repeat the credential or fall back to another mechanism.
+   if code==334 then
+      try(tp:credentialcmd(""),err)
+      tp:check("...")
+   end
+   try(code==235,err)
+   return code
+end
+
+function metat.__index:auth(user, password, ext, xoauth2)
+    if xoauth2~=nil then return oauth(self,user,password,xoauth2) end
     if not user or not password then return 1 end
     if string.find(ext, "AUTH[^\n]+LOGIN") then
 	return self:login(user, password)
@@ -122,10 +180,10 @@ function metat.__index:send(mailt)
     self:data(ltn12.source.chain(mailt.source, mime.stuff()), mailt.step)
 end
 
-function open(server, port, create)
+function open(server, port, create, peername)
     local tp = socket.try(tp.connect(server, port or PORT,
 	TIMEOUT, create))
-    local s = base.setmetatable({tp = tp}, metat)
+    local s = base.setmetatable({tp=tp,peer=type(server)=="string" and server or peername},metat)
     -- make sure tp is closed if we get an exception
     s.try = socket.newtry(function()
 	s:close()
@@ -256,27 +314,21 @@ end
 ---------------------------------------------------------------------------
 -- High level SMTP API
 -----------------------------------------------------------------------------
-local sendmail = socket.protect(function(mailt)
-    local s = open(mailt.server, mailt.port, mailt.create)
+local function connect(mailt,help)
+    local s = open(mailt.server, mailt.port, mailt.create, mailt.peername)
     if mailt.shark and not mailt.starttls then s:upgrade(mailt.shark) end
     local ext = s:greet(mailt.domain)
-    local sext
-    local function mkext(ext)
-       sext={}
-       string.gsub(ext, "250[%- ]([%u%d]+)[ ]?(%d*)",
-		function (k,v) sext[k]=((v == "") and true) or tonumber(v) end)
-       s.ext = sext
-    end
-    mkext(ext)
     if mailt.starttls then
        s.try(s.ext["STARTTLS"], "STARTTLS not supported")
        ext=s:starttls(mailt.domain,mailt.shark)
-       mkext(ext)
     end
+    if not help or s.ext.HELP then s:auth(mailt.user,mailt.password,ext,mailt.xoauth2) end
+    return s
+end
 
-
-
-
+local sendmail = socket.protect(function(mailt)
+    local s=connect(mailt)
+    local sext=s.ext
     s.fromext=""
     s.rcptext=""
     if sext.SIZE and mailt.size then
@@ -305,10 +357,6 @@ local sendmail = socket.protect(function(mailt)
       end
     end
 
---     print(s.fromext)
-
-
-    s:auth(mailt.user, mailt.password, ext)
     s:send(mailt)
     s:quit()
     return s:close()
@@ -321,17 +369,12 @@ function send(mailt)
 end
 
 help = socket.protect(function(mailt)
-    local s = open(mailt.server, mailt.port)
-    local ext = s:greet(mailt.domain)
-    local sext={}
-    string.gsub(ext, "250[%- ]([%u%d]+)[ ]?(%d*)",
-      function (k,v) sext[k]=((v == "") and true) or tonumber(v) end)
-    if not sext.HELP then
+    local s=connect(mailt,true)
+    if not s.ext.HELP then
       s:quit()
       s:close()
       return ""
     end
-    s:auth(mailt.user, mailt.password, ext)
     local h,t = s:help(mailt.command)
     s:quit()
     s:close()
@@ -339,15 +382,10 @@ help = socket.protect(function(mailt)
 end)
 
 extensions = socket.protect(function(mailt)
-    local s = open(mailt.server, mailt.port)
-    local ext = s:greet(mailt.domain)
-    local sext={}
-    string.gsub(ext, "250[%- ]([%u%d]+)[ ]?(%d*)",
-      function (k,v) sext[k]=((v == "") and true) or tonumber(v) end)
-    s:auth(mailt.user, mailt.password, ext)
+    local s=connect(mailt)
     s:quit()
     s:close()
-    return sext
+    return s.ext
 end)
 
 return _ENV

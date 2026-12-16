@@ -105,7 +105,8 @@ function jsonReq(settings,cb,emsg) {
 function sendCmd(cmd, cb, data) {
     if(!data) data={}
     data.cmd=cmd;
-    jsonReq({url:"private/command.lsp",data:data},cb);
+    const post=["openid","credentials","logout"].includes(cmd);
+    jsonReq({url:"private/command.lsp",data:data,type:post?"POST":"GET"},cb);
 };
 
 //ACME specific commands
@@ -1061,100 +1062,127 @@ function inittree() {
 
 /************** END OF FILE TREE ****************/
 
-const authenticationFormObj = [
-    {
-	el:"h2",
-	html:"Authentication Settings"
-    },
-    {
-	el: "fieldset",
-	html: "",
-	children:[
-	    {
-		el: "legend",
-		html: "Add/Remove Local User"
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "AuthName",
-		name: "Username",
-		description: "Set a username and protect your Xedge IDE",
-		placeholder: "Enter a username",
-	    },
-	    {
-		el: "input",
-		type: "password",
-		label: "AuthPassword",
-		name: "Password",
-		description: "Add user by providing a password, remove user by setting password blank. Note that there is no password recovery, so it is essential to remember the password",
-		placeholder: "Enter a password",
-	    },
-	    {
-		id: "AuthSave",
-		el: "input",
-		type: "button",
-		value: "Save"
-	    }
-	]
-    },
-    {el:"p",html:"<br>"},
-    {
-	el: "fieldset",
-	html: "",
-	children:[
-	    {
-		el: "legend",
-		html: "Single Sign On"
-	    },
-	    {
-		el: "p",
-		id: "OpenidSecurityWarning",
-		class: "form-warning",
-		html: ""
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "OpenidTenantId",
-		name: "Tenant ID",
-		description: "A unique identifier for your Azure AD instance, representing your organization and used to ensure correct authentication requests.",
-		placeholder: "Enter Tenant ID",
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "OpenidClientId",
-		name: "Client id",
-		description: "A unique identifier for your registered application, used by Azure AD to issue access tokens for authentication.",
-		placeholder: "Enter Client ID",
-	    },
-	    {
-		el: "input",
-		type: "password",
-		label: "OpenidClientSecret",
-		name: "Client Secret",
-		description: "A confidential key/password for your application to authenticate with Azure AD, used to request access tokens securely. Clear all three fields and save to disable SSO.",
-		placeholder: "Enter Client Secret",
-	    },
-	    {
-		el: "input",
-		type: "date",
-		label: "OpenidClientSecretExpires",
-		name: "Expiration date",
-		description: "The expiration date shown for this client secret in Microsoft Entra ID.",
-	    },
-	    {
-		id: "OpenidSave",
-		el: "input",
-		type: "button",
-		value: "Save"
-	    }
-	]
+function authentication(name,id) {
+    const e={}, form=mkForm(authenticationFormObj,e);
+    const setup=!name && !id.provider, path="/rtl/login/";
+    let timer,win,ticket;
+    const openid=(action,cb,data)=>sendCmd("openid",cb,ticket?{action,ticket}:{action,...data});
+    function cancel(){
+        clearInterval(timer);
+        if(win && !win.closed) win.close();
+        if(ticket) openid("cancel",()=>{});
+        win=ticket=null;
     }
+    const tab=createEditor(" Authentication",null,null,form,cancel);
+    e.AuthName.value=name;
+    e.AuthSave.onclick=()=>{
+        const data={name:e.AuthName.value.trim(),pwd:e.AuthPassword.value};
+        sendCmd("credentials",r=>{
+            if(r) {
+                closeEditor(tab);
+                if(!name && data.pwd) loader.login();
+            }
+        },data);
+    };
+    e.signOut.hidden=setup;
+    e.signOut.onclick=()=>sendCmd("logout",()=>location.reload());
+    e.provider.append(new Option("Microsoft Entra ID","entra"),new Option("OpenID Connect","oidc"));
+    const fields=["tenant","issuer","origins","label","account","client_id","client_secret_expires"];
+    for(const key of fields) e[key].value=id[key] || "";
+    e.account.value ||= name;
+    e.provider.value=id.provider || "entra";
+    if(id.client_id) e.client_secret.placeholder="Leave blank to keep secret";
+    const secure=location.protocol=="https:" || location.hostname=="localhost";
+    const callback=new URL(path,location.origin);
+    if(!secure) callback.protocol="https:";
+    e.ssoInfo.textContent=!secure?"Open Xedge over HTTPS to confirm the callback URL.\n"+callback.href:
+        setup?"Set a local password and sign in first.":"Register this callback URL\n"+callback.href;
+    e.client_secret.disabled=!secure;
+    e.ssoDisable.hidden=!id.provider;
+    e.ssoDisable.onclick=()=>{
+        if(confirm("Disable single sign-on?")) openid("disable",r=>r && closeEditor(tab));
+    };
 
+    function update(){
+        const oidc=e.provider.value=="oidc";
+        for(const k of fields) {
+            const show=k=="client_id" || (k=="tenant" || k=="client_secret_expires")!=oidc;
+            e[k].hidden=!show;
+            e[k].previousElementSibling.style.display=show?"":"none";
+        }
+        e.ssoTest.disabled=!secure || setup;
+        e.ssoApprove.hidden=true;
+        e.ssoResult.textContent=id.subject?"Linked to "+id.account+"\n"+id.issuer+"\n"+id.subject:"";
+    }
+    e.provider.closest("fieldset").oninput=()=>{cancel();update();};
+    update();
+    e.ssoTest.onclick=()=>{
+        if(e.provider.value=="entra" && !e.client_secret_expires.value)
+            return alert("Enter the client secret expiration date.");
+        win=window.open("","XedgeTest","popup,width=540,height=650");
+        if(!win) return alert("Allow popups to test sign-in.");
+        const popup=win;
+        const data={provider:e.provider.value,client_secret:e.client_secret.value};
+        for(const k of fields) if(!e[k].hidden) data[k]=e[k].value.trim();
+        e.ssoTest.disabled=true;
+        e.ssoResult.textContent="Waiting for sign-in… Close the popup to cancel.";
+        function result(r){
+            if(win!==popup) return;
+            if(!r) {cancel();update();return;}
+            const v=r.data;
+            if(v.ticket) {
+                ticket=v.ticket;
+                e.client_secret.value="";
+                if(!win.closed) win.location=path+"?test=1";
+                timer=setInterval(()=>{
+                    if(win.closed) {
+                        clearInterval(timer);
+                        openid("result",result);
+                    }
+                },400);
+            } else {
+                e.ssoResult.textContent=v.subject?
+                    "Link "+v.account+"?\nIssuer  "+v.issuer+"\nSubject  "+v.subject:
+                    "Signed in to tenant "+v.tenant;
+                e.ssoApprove.hidden=false;
+            }
+        }
+        openid("test",result,data);
+    };
+    e.ssoApprove.onclick=()=>openid("approve",r=>{
+        if(r) {ticket=null;closeEditor(tab);}
+    });
+}
 
-
+const authenticationFormObj = [
+    {el:"h2",html:"Authentication Settings"},
+    {el:"fieldset",html:"",children:[
+        {el:"legend",html:"Add/Remove Local User"},
+        {el:"input",type:"text",label:"AuthName",name:"Username"},
+        {el:"input",type:"password",label:"AuthPassword",name:"Password",autocomplete:"new-password",
+         description:"Leave blank to remove the user. There is no password recovery."},
+        {el:"input",type:"button",id:"AuthSave",value:"Save"},
+        {el:"input",type:"button",id:"signOut",value:"Sign out"}
+    ]},
+    {el:"p",html:"<br>"},
+    {el:"fieldset",html:"",children:[
+        {el:"legend",html:"Single sign-on"},
+        {el:"p",id:"ssoInfo",html:""},
+        {el:"select",label:"provider",name:"Provider"},
+        {el:"input",type:"text",label:"tenant",name:"Tenant ID",placeholder:"Directory GUID"},
+        {el:"input",type:"text",label:"issuer",name:"Issuer URL",placeholder:"https://id.example.org"},
+        {el:"input",type:"text",label:"label",name:"Sign-in button name",placeholder:"OpenID Connect",maxLength:48},
+        {el:"input",type:"text",label:"origins",name:"Additional trusted origins",placeholder:"Optional, comma-separated HTTPS origins",
+         description:"Trust only origins that may receive the secret. The issuer is included."},
+        {el:"input",type:"text",label:"account",name:"Link to local administrator"},
+        {el:"input",type:"text",label:"client_id",name:"Client ID"},
+        {el:"input",type:"password",label:"client_secret",name:"Client secret",autocomplete:"new-password"},
+        {el:"input",type:"date",label:"client_secret_expires",name:"Secret expiration"},
+        {el:"p",id:"ssoResult",html:""},
+        {el:"input",type:"button",id:"ssoTest",value:"Test sign-in"},
+        {el:"input",type:"button",id:"ssoApprove",value:"Confirm and save"},
+        {el:"input",type:"button",id:"ssoDisable",value:"Disable single sign-on"}
+    ]}
 ];
 
 const certificateFormObj = [
@@ -1451,58 +1479,8 @@ function ideCfg(e) {
     if( ! nodisk ) {
 	add("Authentication",()=>{
 	    diaHide();
-	    sendCmd("credentials",(rsp)=>{
-		if(!rsp) return;
-		let cfg=rsp.data;
-		sendCmd("openid",(rsp)=>{
-		    if(!rsp) return;
-		    let oid=rsp.data;
-		    let elems={};
-		    let editorId=createEditor(" Authentication",null,null,mkForm(authenticationFormObj,elems));
-		    let secureSSO=location.protocol=="https:" || location.hostname=="localhost";
-		    elems.OpenidSecurityWarning.textContent=
-			"Single Sign On requires HTTPS. Open Xedge using a secure HTTPS URL before configuring it.";
-		    elems.OpenidSecurityWarning.hidden=secureSSO;
-		    elems.OpenidSecurityWarning.setAttribute("role","alert");
-		    if(cfg.name)
-			elems.AuthName.value=cfg.name;
-		    if(oid.tenant)
-			elems.OpenidTenantId.value=oid.tenant;
-		    if(oid.client_id)
-			elems.OpenidClientId.value=oid.client_id;
-		    if(oid.client_secret)
-			elems.OpenidClientSecret.value=oid.client_secret;
-		    elems.OpenidClientSecretExpires.value=oid.client_secret_expires || new Date().toISOString().slice(0,10);
-		    elems.AuthSave.onclick=()=>{
-			let data={
-			    name:elems.AuthName.value.trim(),
-			    pwd:elems.AuthPassword.value.trim(),
-			};
-			sendCmd("credentials",(rsp)=>{
-			    if(rsp) {
-				closeEditor(editorId);
-				if(!cfg.name && data.pwd) loader.login();
-			    }
-			}, data);
-		    };
-		    elems.OpenidSave.onclick=()=>{
-			let data={ // Matches format used by Lua module "ms-sso"
-			    tenant:elems.OpenidTenantId.value.trim(),
-			    client_id:elems.OpenidClientId.value.trim(),
-			    client_secret:elems.OpenidClientSecret.value.trim(),
-			    client_secret_expires:elems.OpenidClientSecretExpires.value,
-			};
-			if(!secureSSO && (data.tenant || data.client_id || data.client_secret)) {
-			    alert("Single Sign On requires HTTPS.\n\nOpen Xedge using a secure HTTPS URL and try again.");
-			    return;
-			}
-			sendCmd("openid",(rsp)=>{
-			    if(rsp) closeEditor(editorId);
-			}, data);
-		    };
-		});
-	    });
-	});
+            sendCmd("credentials",r=>r && sendCmd("openid",s=>s && authentication(r.data.name,s.data)));
+        });
 	add("Automatic TLS Certificates",()=>{
 	    diaShow(e).replaceChildren(el('p',{text:"Waiting for online server..."}));
 	    sendAcmeCmd("isreg",(rsp)=>{

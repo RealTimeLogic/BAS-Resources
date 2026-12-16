@@ -8,5 +8,6 @@ build/ZipBuild
 node_modules
 .vscode
 development
+/tests/
 AGENTS.md
 

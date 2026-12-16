@@ -106,7 +106,10 @@ end
 
 function ix:upgrade(shark)
    if not self.s then return nil,bas2SockErr() end
-   return self.s:upgrade(shark or G.ba.sharkclient())
+   local ok,err=self.s:upgrade(shark or G.ba.sharkclient())
+   -- Never interpret plaintext read-ahead as part of the TLS stream.
+   if ok then self.recData,self.recDataIx=nil,1 end
+   return ok,err
 end
 
 function ix:dohandshake(op)
