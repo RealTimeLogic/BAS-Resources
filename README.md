@@ -85,6 +85,7 @@ uses them. Start with the part you want to change.
 | Feature | Files under `src/core/` |
 | --- | --- |
 | [HTTP client](https://realtimelogic.com/ba/doc/en/lua/auxlua.html#http) and [managed HTTP client](https://realtimelogic.com/ba/doc/en/lua/auxlua.html#managed) | `.lua/http.lua`, `.lua/httpm.lua` |
+| [FastMCP (Model Context Protocol)](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html) | [`.lua/fastmcp/`](src/core/.lua/fastmcp) for tools, resources, prompts, and Streamable HTTP |
 | [MQTT 5](https://realtimelogic.com/ba/doc/en/lua/MQTT.html) and [MQTT 3.1.1](https://realtimelogic.com/ba/doc/en/lua/MQTT3.html) clients | `.lua/mqttc.lua`, `.lua/mqtt3c.lua` |
 | [Modbus client](https://realtimelogic.com/ba/doc/en/lua/Modbus.html) and [SMQ messaging](https://realtimelogic.com/ba/doc/en/SMQ.html) | `.lua/modbus/client.lua`, `.lua/smq/` (including the broker), `smq.js` (browser client) |
 | [JSON stream parser](https://realtimelogic.com/ba/doc/en/lua/lua.html#JSONS) and [JSON Web Tokens](https://realtimelogic.com/ba/doc/en/lua/auxlua.html#ba_crypto_JWT) | `.lua/JSONS.lua`, `.lua/jwt.lua` |
