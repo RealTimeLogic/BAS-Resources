@@ -36,6 +36,23 @@ Standalone Xedge has `.config`. The Mako app has `.preload`.
 
 ## Choose what to include
 
+### FastMCP modules
+
+Mako Server and Xedge can run without AI or FastMCP. The default `mako.zip`
+and standalone `Xedge.zip` include four [FastMCP](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html)
+modules for the Model Context Protocol (MCP). Xedge on Mako uses the modules
+in `mako.zip`.
+
+**Check your applications before removing FastMCP.**
+[FuguHub](https://github.com/RealTimeLogic/FuguHub) on Mako and
+[LSP-Claw](https://github.com/RealTimeLogic/LSP-Claw) on Mako or Xedge load
+all four modules from the host at startup, even if you never connect an AI
+client.
+
+If none of your applications use FastMCP, omit `.lua/fastmcp/` from your
+custom ZIP. For standalone Xedge, remove that directory from the unpacked
+resources before you [rebuild the ZIP and regenerate `XedgeZip.c`](#build-a-smaller-standalone-xedge-zip).
+
 ### Build a smaller standalone Xedge ZIP
 
 If your device runs Lua applications without the browser-based Xedge editor,

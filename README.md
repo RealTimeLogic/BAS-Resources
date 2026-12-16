@@ -27,6 +27,22 @@ unpacking the files onto disk.
 | Standalone Xedge | Shared files from `src/core` and Xedge files from [src/xedge](src/xedge) | The firmware build embeds `Xedge.zip` so the device can start Xedge without a separate resource file. |
 | Xedge running on Mako | Xedge application files from `src/xedge` | Mako loads this edition of `Xedge.zip` as an application, runs its `.preload` script, and supplies the shared libraries. |
 
+### Optional FastMCP support
+
+**You can develop and run applications on Mako Server and Xedge without AI.**
+By default, `mako.zip` and standalone `Xedge.zip` include the four
+[FastMCP modules](src/core/.lua/fastmcp) so applications can share one
+implementation of the [Model Context Protocol (MCP)](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html).
+Including the modules does not start an MCP server or contact an AI service.
+Xedge running on Mako uses the copy in `mako.zip`.
+
+Neither host requires FastMCP. If none of your applications use it, you can
+[omit the modules from a custom package](build/README.md#fastmcp-modules).
+Keep all four for [FuguHub](https://github.com/RealTimeLogic/FuguHub) on Mako
+and [LSP-Claw](https://github.com/RealTimeLogic/LSP-Claw) on Mako or Xedge.
+Both applications load the modules from the host at startup, even when no
+AI client is connected.
+
 ### OAuth 2.0 and OpenID Connect
 
 Start with the [OAuth 2.0 and OpenID Connect tutorial](https://realtimelogic.com/ba/doc/en/OAuth2.html)
