@@ -49,6 +49,10 @@ in `mako.zip`.
 all four modules from the host at startup, even if you never connect an AI
 client.
 
+Applications that enable [OAuth for FastMCP](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html#oauth)
+also need the matching `.lua/oauth2.lua` in the host package. The default
+packages include it. FastMCP loads no OAuth code on its own.
+
 If none of your applications use FastMCP, omit `.lua/fastmcp/` from your
 custom ZIP. For standalone Xedge, remove that directory from the unpacked
 resources before you [rebuild the ZIP and regenerate `XedgeZip.c`](#build-a-smaller-standalone-xedge-zip).

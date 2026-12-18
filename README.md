@@ -47,7 +47,13 @@ AI client is connected.
 
 Start with the [OAuth 2.0 and OpenID Connect tutorial](https://realtimelogic.com/ba/doc/en/OAuth2.html)
 or look up the [Lua API](https://realtimelogic.com/ba/doc/en/lua/oauth2.html).
-Use [`require"oauth2"`](src/core/.lua/oauth2.lua) for access to an API.
+Use [`require"oauth2"`](src/core/.lua/oauth2.lua) to call another API or to
+[protect your own HTTP API](https://realtimelogic.com/ba/doc/en/lua/oauth2.html#resource-server).
+For incoming requests, `oauth2.createResourceServer` checks the signed access
+token, audience and required scopes. Use the same callback to
+[protect a FastMCP endpoint](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html#oauth).
+
+For outgoing API calls, use `oauth2.create`.
 The client [renews grants on demand](https://realtimelogic.com/ba/doc/en/lua/oauth2.html#grants) and can resume
 an unattended grant from a protected store supplied by the application.
 For user sign-in, use [`require"oauth2/oidc"`](src/core/.lua/oauth2/oidc.lua)

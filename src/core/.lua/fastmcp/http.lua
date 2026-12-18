@@ -4,11 +4,16 @@ local Http = {}
 local Streamable = {}
 Streamable.__index = Streamable
 
-local function respond(cmd, origin, status, message, limit)
+local function respond(cmd, origin, status, message, limit, challenge)
    cmd:reset()
    if origin then
       cmd:setheader("Access-Control-Allow-Origin", origin)
       cmd:setheader("Vary", "Origin")
+   end
+   if challenge then
+      cmd:setheader("WWW-Authenticate", challenge)
+      cmd:setheader("Cache-Control", "no-store")
+      if origin then cmd:setheader("Access-Control-Expose-Headers", "WWW-Authenticate") end
    end
    if status == 405 then cmd:setheader("Allow", "POST, OPTIONS") end
    if status == 204 then
@@ -105,16 +110,17 @@ local function requestServer(cmd, trustForwardedHeaders)
    }
 end
 
-local function newContext(cmd, request, trustForwardedHeaders)
+local function newContext(cmd, request, trustForwardedHeaders, identity)
    local server = requestServer(cmd, trustForwardedHeaders)
    return {
+      identity = identity,
       requestId = request.id ~= nil and tostring(request.id) or nil,
       headers = {
          origin = cmd:header("Origin"),
          accept = cmd:header("Accept"),
          contentType = cmd:header("Content-Type"),
          protocolVersion = cmd:header("MCP-Protocol-Version"),
-         authorization = cmd:header("Authorization"),
+         authorization = not identity and cmd:header("Authorization") or nil,
          host = cmd:header("Host"),
          forwardedHost = cmd:header("X-Forwarded-Host"),
          forwardedProto = cmd:header("X-Forwarded-Proto"),
@@ -181,8 +187,8 @@ local statusByCode = {
 function Streamable:handle(cmd)
    local origin = cmd:header("Origin")
    local method = cmd:method()
-   local function reply(status, message)
-      return respond(cmd, origin, status, message, self.maxResponseBytes)
+   local function reply(status, message, challenge)
+      return respond(cmd, origin, status, message, self.maxResponseBytes, challenge)
    end
    local function reject(status, code, reason, id)
       return reply(status, Dispatcher.jsonRpcError(id, code, reason))
@@ -200,6 +206,25 @@ function Streamable:handle(cmd)
    end
    if method == "OPTIONS" then return reply(204) end
    if method ~= "POST" then return reply(405) end
+   local identity
+   if self.authenticate then
+      -- Authentication errors can contain credentials. Never trace or reflect them.
+      local ok, principal, status, challenge = pcall(self.authenticate, cmd)
+      if not ok then return reply(503) end
+      if not principal then
+         status = status or 403
+         if status ~= 400 and status ~= 401 and status ~= 403 and status ~= 503 then
+            return reply(503)
+         end
+         if challenge ~= nil and (type(challenge) ~= "string" or #challenge > 4096 or
+                                  challenge:find("[^ -~]")) then
+            return reply(503)
+         end
+         return reply(status, nil, challenge)
+      end
+      if type(principal) ~= "table" then return reply(503) end
+      identity = principal
+   end
    if not acceptsBoth(cmd:header("Accept")) then
       return reject(406, -32600, "Accept must include application/json and text/event-stream")
    end
@@ -224,7 +249,7 @@ function Streamable:handle(cmd)
                        " (MCP " .. FastMCP.protocolVersion .. ")", req.id)
       end
    end
-   local ctx = newContext(cmd, req, self.trustForwardedHeaders)
+   local ctx = newContext(cmd, req, self.trustForwardedHeaders, identity)
    local response = Dispatcher.dispatch(self.mcp, req, ctx)
    if not response then return reply(202) end
    return reply(response.error and statusByCode[response.error.code] or 200, response)
@@ -235,10 +260,12 @@ function Http.streamable(mcp, options)
    local self = setmetatable({
       mcp = mcp,
       authorizeOrigin = options.authorizeOrigin,
+      authenticate = options.authenticate,
       trustForwardedHeaders = options.trustForwardedHeaders == true,
       maxRequestBodyBytes = options.maxRequestBodyBytes or 1024 * 1024,
       maxResponseBytes = options.maxResponseBytes or 4 * 1024 * 1024
    }, Streamable)
+   assert(self.authenticate == nil or type(self.authenticate) == "function", "authenticate must be a function")
    assert(self.maxRequestBodyBytes > 0 and self.maxResponseBytes > 0, "byte limits must be positive")
    return self
 end
