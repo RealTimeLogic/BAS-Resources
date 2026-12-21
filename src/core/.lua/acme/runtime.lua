@@ -421,7 +421,7 @@ function M.createManager(options)
             if err then return safeCallback(cb,nil,err) end
             if not profile.account.key and saved then profile.account.key=copy(saved.key) end
             if not profile.account.key then
-               profile.account.key,err=engine:createKey("account-"..ba.b64urlencode(ba.rndbs(18)),{type="ecc",curve="SECP256R1"})
+               profile.account.key,err=engine:createKey("account-"..ba.b64urlencode(ba.rndbs(18)),{type="ecc"})
                if not profile.account.key then return safeCallback(cb,nil,err) end
             end
             local thumb,err=engine:prepareAccount(profile.account)

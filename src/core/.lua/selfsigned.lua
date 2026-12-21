@@ -4,7 +4,7 @@ local t=ba.tpm
 if not t then return nil,"TPM unavailable; TLS is not enabled" end
 local ok,err
 if not t.haskey(name) then
-   ok,err=t.createkey(name,{curve="SECP256R1"})
+   ok,err=t.createkey(name,{curve="SECP384R1"})
    if not ok then return nil,err end
 end
 local csr

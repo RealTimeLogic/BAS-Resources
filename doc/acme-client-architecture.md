@@ -108,7 +108,13 @@ whose key is absent. With PSA, this can create a different identity, requiring
 explicit recovery or re-enrollment rather than transparent account restoration.
 Retain provider storage together with profiles and registration state.
 
-The account uses ECC P-256. Certificate keys support ECC, or software RSA when
+New accounts and elliptic curve certificates default to P-384. The client
+uses a separate key for each purpose. See [why BAS uses two keys](https://realtimelogic.com/ba/doc/en/lua/acme.html#account-and-certificate-keys).
+The client signs with ES384 for P-384 accounts and ES256 for existing
+P-256 accounts. It uses SHA-256 for the ACME key thumbprint on either curve.
+Update SharkCA before deploying clients that create P-384 accounts.
+
+Certificate keys support ECC, or software RSA when
 the native PEM key APIs are enabled. PSA builds must use ECC (P-256 or P-384).
 Existing certificate keys are reused on renewal. See the
 [TPM integration guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html#psa-persistence).
@@ -164,7 +170,7 @@ A Certificate Signing Request (CSR) binds the requested name to the certificate 
 
 The low-level engine also accepts an optional `request.identifiers` array of `{type="dns"|"ip", value=string}` tables and generates matching typed CSR SANs. Without it, the existing single-DNS-name behavior is unchanged. It visits every authorization; already-valid authorizations skip the challenge exchange. `request.domain` remains the stable key/job label when explicit identifiers are supplied.
 
-`engine:prepareAccount(account)` creates or restores the P-256 account key in the caller's table and returns its public JWK thumbprint synchronously. A custom integration must save that table before enrollment; the method performs no networking or persistence.
+`engine:prepareAccount(account)` creates a P-384 account key or restores the existing P-384 or P-256 account key in the caller's table and returns its public JWK thumbprint synchronously. A custom integration must save that table before enrollment; the method performs no networking or persistence.
 
 ## SharkCA private enrollment
 

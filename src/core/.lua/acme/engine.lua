@@ -4,6 +4,11 @@ local U=require"acme/_util"
 local errorTable,copy,safeCallback=U.err,U.copy,U.callback
 local validHttpsUrl,resolveService,reject,schedule=U.isHttps,U.resolveService,U.reject,U.schedule
 
+local accountCurves={
+   [48]={name="SECP384R1",crv="P-384",alg="ES384"},
+   [32]={name="SECP256R1",crv="P-256",alg="ES256"}
+}
+
 local function problemError(response,status,headers,operation,url)
    local problem=type(response) == "table" and response or {}
    local problemType=problem.type
@@ -112,12 +117,20 @@ end
 
 local function keyFunctions(tpm,jwt)
    local function tpmMethod(name) return tpm and type(tpm[name]) == "function" and tpm[name] or nil end
+   local function createNamed(create,name,options)
+      local ok,problem=create(name,options)
+      -- Existing custom TPM callbacks may return no values on success.
+      if ok==false or not ok and problem then
+         return nil,type(problem)=="table" and problem or errorTable("key_creation_failed",problem)
+      end
+      return true
+   end
    local function restore(key)
       if type(key) ~= "table" or key.provider ~= "tpm" then return true end
       local has,create=tpmMethod"hasKey",tpmMethod"createKey"
       if has and not has(key.name) then
          if not create then return nil,errorTable("tpm_unavailable") end
-         create(key.name,key.options)
+         return createNamed(create,key.name,key.options)
       end
       return true
    end
@@ -154,7 +167,10 @@ local function keyFunctions(tpm,jwt)
          local keyOptions={key="ecc",curve=options.curve or "SECP384R1"}
          local exists=false
          if has then exists=has(name) end
-         if not exists then create(name,keyOptions) end
+         if not exists then
+            local ok,problem=createNamed(create,name,keyOptions)
+            if not ok then return nil,problem end
+         end
          return {provider="tpm",name=name,options=keyOptions}
       end
       local keyOptions=kind == "rsa" and
@@ -265,8 +281,22 @@ function M.create(options)
       end
       return defaultSeconds or 3
    end
+   -- Stored accounts keep their original curve, including requests using a kid.
+   local function accountJwk(key)
+      loadKeys()
+      local x,y=keyParams(key)
+      if not x then return nil,y end
+      local curve=type(x)=="string" and accountCurves[#x]
+      local declared=type(key)=="table" and key.options and key.options.curve
+      if not curve or type(y)~="string" or #y~=#x or
+         declared and (type(declared)~="string" or declared:upper()~=curve.name) then
+         return nil,errorTable("invalid_account_key","Expected a P-384 or P-256 account key")
+      end
+      return {kty="EC",crv=curve.crv,x=ba.b64urlencode(x),y=ba.b64urlencode(y)},curve.alg
+   end
    local function createSession(service)
       local session={service=service,nonce=nil,directory=nil}
+      local jwk,alg
       function session:getDirectory()
          if self.directory then return self.directory,nil end
          local response,requestErr=rawRequest(self.service,"GET",self.service.directoryUrl,nil,{Accept="application/json"})
@@ -307,15 +337,17 @@ function M.create(options)
          return nonce,nil
       end
       function session:signed(account,url,payload,operation,useJwk,rawResult)
-         loadKeys()
+         -- Each order or revocation has its own session and a single account.
+         if not jwk then
+            jwk,alg=accountJwk(account.key)
+            if not jwk then return nil,alg end
+         end
          for attempt=1,2 do
             local nonce,nonceErr=self:getNonce()
             if not nonce then return nil,nonceErr end
-            local header={alg="ES256",nonce=nonce,url=url}
+            local header={alg=alg,nonce=nonce,url=url}
             if useJwk then
-               local x,y=keyParams(account.key)
-               if not x then return nil,y end
-               header.jwk={kty="EC",crv="P-256",x=ba.b64urlencode(x),y=ba.b64urlencode(y)}
+               header.jwk=jwk
             else
                if type(account.url) ~= "string" then return nil,errorTable("account_not_registered") end
                header.kid=account.url
@@ -358,16 +390,16 @@ function M.create(options)
       return createKey(name,keyOptions)
    end
    local function thumbprint(account)
-      loadKeys()
-      local x,y=keyParams(account.key)
-      if not x then return nil,y end
-      local canonical=string.format('{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}',ba.b64urlencode(x),ba.b64urlencode(y))
+      local jwk,err=accountJwk(account.key)
+      if not jwk then return nil,err end
+      local canonical=string.format('{"crv":"%s","kty":"EC","x":"%s","y":"%s"}',jwk.crv,jwk.x,jwk.y)
       return ba.b64urlencode(ba.crypto.hash"sha256"(canonical)(true,"binary"))
    end
    -- The caller can save the key before binding it to an authenticated device.
    function engine:prepareAccount(account)
       if not account.key then
-         local key,keyErr=engine:createKey("$account",{type="ecc",curve="SECP256R1"})
+         -- Keep the original $account TPM slot available to saved P-256 profiles.
+         local key,keyErr=engine:createKey("$account.P-384",{type="ecc"})
          if not key then return nil,keyErr end
          account.key=key
       end
