@@ -17,10 +17,13 @@ local serial=string.unpack(">I8",ba.rndbs(8))&0x7fffffffffffffff
 if serial==0 then serial=1 end
 local cert
 cert,err=t.createcertificate(name,csr,os.date("!*t",now-60),
-   os.date("!*t",now+365*86400),serial,{profile="tlsServerSelfSigned",approveSANs=approve})
+   os.date("!*t",now+365*86400),serial,{profile="tlsServerSelfSigned",approveSANs=approve,asSharkCert=true})
 if not cert then return nil,err end
-cert,err=t.sharkcert(name,cert)
-if not cert then return nil,err end
+-- PSA and older hosts return PEM.
+if type(cert)=="string" then
+   cert,err=t.sharkcert(name,cert)
+   if not cert then return nil,err end
+end
 ok,err=shark:addcert(cert)
 if not ok then return nil,err end
 return shark

@@ -11,12 +11,12 @@ local Mode = const.MonitoringMode
 local Trigger = const.DataChangeTrigger
 local Deadband = const.DeadbandType
 local Attr = const.AttributeId
-local InfoTypeDataValue = 0x400
-local Overflow = 0x080
+local InfoTypeDataValue <const> = 0x400
+local Overflow <const> = 0x080
 
-local NORMAL = 1
-local LATE = 2
-local KEEPALIVE = 3
+local NORMAL <const> = 1
+local LATE <const> = 2
+local KEEPALIVE <const> = 3
 
 local M = {}
 M.__index = M

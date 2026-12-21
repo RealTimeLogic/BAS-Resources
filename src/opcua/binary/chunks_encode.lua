@@ -14,12 +14,12 @@ local traceE = trace.err
 local ch ={}
 ch.__index = ch
 
-local HeaderSize = 8
-local SecureHeaderSize = 12
+local HeaderSize <const> = 8
+local SecureHeaderSize <const> = 12
 
 local BadInternalError = s.BadInternalError
 local BadSecureChannelIdInvalid = s.BadSecureChannelIdInvalid
-local BadTcpMessageTypeInvalid = 0x807E0000
+local BadTcpMessageTypeInvalid <const> = 0x807E0000
 
 local function makeEmptyAdditionalHeader()
   return {TypeId = "i=0"}

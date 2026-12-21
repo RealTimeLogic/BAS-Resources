@@ -12,14 +12,15 @@ local BadInternalError = s.BadInternalError
 local BadDecodingError = s.BadDecodingError
 -- local BadNoData = s.BadNoData
 
-local function unpackNumber(dec, size, format)
-  if dec.bitNum ~= 0 then
-    error(BadDecodingError)
+local function number(size, format)
+  return function(self)
+    if self.bitNum ~= 0 then
+      error(BadDecodingError)
+    end
+    local data = self.data:popFront(size)
+    local value = unpack(format, data)
+    return value
   end
-
-  local data = dec.data:popFront(size)
-  local value = unpack(format, data)
-  return value
 end
 
 local dec = {}
@@ -55,51 +56,21 @@ function dec:bit(count)
   return value
 end
 
+local uint8 = number(1, "<I1")
 function dec:boolean()
-  local value = unpackNumber(self, 1, "<I1")
-  value = value ~= 0 and true or false
-  return value
+  return uint8(self) ~= 0
 end
 
-function dec:int8()
-  return unpackNumber(self, 1, "<i1")
-end
-
-function dec:uint8()
-  return unpackNumber(self, 1, "<I1")
-end
-
-function dec:int16()
-  return unpackNumber(self, 2, "<i2")
-end
-
-function dec:uint16()
-  return unpackNumber(self, 2, "<I2")
-end
-
-function dec:int32()
-  return unpackNumber(self, 4, "<i4")
-end
-
-function dec:uint32()
-  return unpackNumber(self, 4, "<I4")
-end
-
-function dec:int64()
-  return unpackNumber(self, 8, "<i8")
-end
-
-function dec:uint64()
-  return unpackNumber(self, 8, "<I8")
-end
-
-function dec:float()
-  return unpackNumber(self, 4, "<f")
-end
-
-function dec:double()
-  return unpackNumber(self, 8, "<d")
-end
+dec.int8 = number(1, "<i1")
+dec.uint8 = uint8
+dec.int16 = number(2, "<i2")
+dec.uint16 = number(2, "<I2")
+dec.int32 = number(4, "<i4")
+dec.uint32 = number(4, "<I4")
+dec.int64 = number(8, "<i8")
+dec.uint64 = number(8, "<I8")
+dec.float = number(4, "<f")
+dec.double = number(8, "<d")
 
 function dec:dateTime()
   local low = self:uint32()
@@ -231,7 +202,6 @@ dec.expandedNodeId = dec.nodeId
 function dec:variant(model)
   local v = {}
   local arrLen = 0
-  local decFunc
   local vt = self:bit(6)
 
   local hasDimensions = self:bit(1)
@@ -240,57 +210,8 @@ function dec:variant(model)
     arrLen = self:int32()
   end
 
-  if vt == 1 then
-    decFunc = self.boolean
-  elseif vt == 2 then
-    decFunc = self.sbyte
-  elseif vt == 3 then
-    decFunc = self.byte
-  elseif vt == 4 then
-    decFunc = self.int16
-  elseif vt == 5 then
-    decFunc = self.uint16
-  elseif vt == 6 then
-    decFunc = self.int32
-  elseif vt == 7 then
-    decFunc = self.uint32
-  elseif vt == 8 then
-    decFunc = self.int64
-  elseif vt == 9 then
-    decFunc = self.uint64
-  elseif vt == 10 then
-    decFunc = self.float
-  elseif vt == 11 then
-    decFunc = self.double
-  elseif vt == 12 then
-    decFunc = self.string
-  elseif vt == 13 then
-    decFunc = self.dateTime
-  elseif vt == 14 then
-    decFunc = self.guid
-  elseif vt == 15 then
-    decFunc = self.byteString
-  elseif vt == 16 then
-    decFunc = self.xmlElement
-  elseif vt == 17 then
-    decFunc = self.nodeId
-  elseif vt == 18 then
-    decFunc = self.expandedNodeId
-  elseif vt == 19 then
-    decFunc = self.statusCode
-  elseif vt == 20 then
-    decFunc = self.qualifiedName
-  elseif vt == 21 then
-    decFunc = self.localizedText
-  elseif vt == 22 then
-    decFunc = self.extensionObject
-  elseif vt == 23 then
-    decFunc = self.dataValue
-  elseif vt == 24 then
-    decFunc = self.variant
-  elseif vt == 25 then
-    decFunc = self.diagnosticInfo
-  elseif vt ~= 0 then
+  local decFunc = tools.variantMethod(self, vt)
+  if vt ~= 0 and not decFunc then
     error(s.BadDecodingError)
   end
 

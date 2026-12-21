@@ -12,14 +12,18 @@ local function doIdErr(secretErr,recovery)
    <div class="alert"><p>Login failed: <?lsp=esc(secretErr)?></p></div>
    <form method="post" class="form" style="width:100%;" autocomplete="off">
      <input name="recovery" type="hidden" value="<?lsp=recovery?>" />
+     <?lsp if hasUserDb then ?>
      <div class="frow"><input name="operator" required placeholder="Local administrator"/></div>
      <div class="frow"><input name="password" type="password" required placeholder="Local password"/></div>
+     <?lsp end ?>
      <div class="frow">
       <input name="secret" type="password" maxlength="512" required placeholder="Enter new client secret value" />
      </div>
+     <?lsp if not sso.label then ?>
      <div class="frow">
       <input name="expires" type="date" required />
      </div>
+     <?lsp end ?>
      <div class="frow"><input type="submit" value="Test and activate secret"/></div>
    </form>
 </div>
@@ -37,7 +41,7 @@ local function emitLogin(err,ssoErrCodes,recovery,status)
          if errors[code] then err=errors[code] break end
       end
    end
-   if recovery and hasUserDb then return doIdErr(err,recovery) end
+   if recovery then return doIdErr(err,recovery) end
 ?>
 <div class="center">
   <?lsp if err then ?>
@@ -77,11 +81,6 @@ local function emitOK()
    response:write'<script>authenticated();</script>'
 end
 
-if not xedge.authenticator then
-   emitOK()
-   return
-end
-
 local data=request:data()
 if request:method()=="GET" then
    local callback=data.code or data.error
@@ -97,6 +96,7 @@ if request:method()=="GET" then
       return
    end
 end
+if not xedge.authenticator then return emitOK() end
 
 local function password(name)
    if name and data.password then
@@ -113,8 +113,8 @@ end
 local session=request:session()
 local ok,err,codes,recovery,status
 if request:method()=="POST" then
-   if hasUserDb and data.recovery and sso and sso.rotate then
-      if not password(data.operator) then response:senderror(403) return end
+   if data.recovery and sso and sso.rotate then
+      if hasUserDb and not password(data.operator) then response:senderror(403) return end
       ok,err,recovery,status=sso.rotate(request,data.secret,data.expires,data.recovery)
       if ok then return end
    elseif hasUserDb and data.locallogin then
@@ -127,7 +127,9 @@ if request:method()=="POST" then
 elseif sso and (data.code or data.error) then
    local header,payload
    header,payload,codes,recovery=sso.login(request)
-   if header then err=login(sso.account or payload.tid..":"..payload.oid,2,false)
+   if header then
+      local name=sso.account or (not sso.label and payload.tid..":"..payload.oid)
+      err=login(name or "oidc:"..ba.b64urlencode(ba.crypto.hash"sha256"(payload.iss)("\0")(payload.sub)(true)),2,false)
    else err=payload end
    if err then request:session(true).ssoResult={err,codes,recovery} end
    response:sendredirect"/rtl/login/"

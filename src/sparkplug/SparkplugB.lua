@@ -3,13 +3,18 @@ local fmt,slower,tinsert=string.format,string.lower,table.insert
 local PayloadNS <const> = ".org.eclipse.tahu.protobuf.Payload"
 
 local pb=(function()
-   local fp <close> = ba.openio"vm":open".lua/sparkplug_b.proto"
-   local ok,pb,protoc = pcall(require,"pb")
+   local ok,pb=pcall(require,"pb")
    assert(ok, "\nThe lua protobuf C module is not included in the server")
-   ok,protoc = pcall(require,"protoc")
-   assert(ok, "\nThe Lua module 'protoc' is not included in the server's resource file")
-   assert(fp, "\nsparkplug_b.proto not found")
-   assert(protoc:load(fp:read"*a"), "Cannot parse .lua/sparkplug_b.proto")
+   local vm=ba.openio"vm"
+   local desc=".lua/sparkplug_b.pb"
+   if vm.stat and vm:stat(desc) then
+      local fp <close> = assert(vm:open(desc))
+      assert(pb.load(assert(fp:read"*a")) and pb.type(PayloadNS), "Invalid Sparkplug descriptor")
+   else
+      -- Older resource packages supply only the source schema.
+      local fp <close> = assert(vm:open".lua/sparkplug_b.proto","sparkplug_b.proto not found")
+      assert(require"protoc":load(assert(fp:read"*a")), "Cannot parse .lua/sparkplug_b.proto")
+   end
    return pb
 end)()
 

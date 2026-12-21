@@ -6,13 +6,10 @@ if [ -d "$script_dir/../tools/linux" ]; then
     export PATH="$script_dir/../tools/linux:$PATH"
     chmod +x ../tools/linux/*
 fi
-executables="zip bin2c"
-for i in $executables; do
-    if ! command -v $i &> /dev/null; then
-        echo "$i not found in the path."
-        exit 1
-    fi
-done
+if [[ -z $NO_BIN2C ]] && ! command -v bin2c >/dev/null; then
+    echo "bin2c not found in the path." >&2
+    exit 1
+fi
 
 if [ -f "Xedge.zip" ]; then rm Xedge.zip; fi
 if [ -d "XedgeBuild" ]; then rm -rf XedgeBuild; fi
@@ -79,6 +76,9 @@ else
     echo "../../../LPeg not found; Not Including LPeg"
 fi
 
+# Board builders add their own files before invoking resource-zip.sh.
+if [[ $1 == --stage-only ]]; then exit 0; fi
+
 read -p "Do you want to minify the JS and CSS files (requires Node and npm) (y/n)? "  userResponse
 if [ "$userResponse" = "y" ]; then
    if ! command -v npm> /dev/null 2>&1; then
@@ -107,6 +107,9 @@ if [ -z "$NO_BIN2C" ]; then
             echo "bin2c failed again after recompiling. Exiting."
             exit 1
         fi
+    fi
+    if [[ ${XEDGE_PRECOMPILE_LUA,,} == yes ]]; then
+        cat "$resource_src/../build/xedge-bytecode.h" >> XedgeZip.c || exit 1
     fi
     echo "Copy XedgeZip.c to your build directory"
 fi

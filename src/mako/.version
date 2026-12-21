@@ -1,4 +1,4 @@
-local min=6770
+local min=7240
 --local max=
 return min,max
 

@@ -1,60 +1,32 @@
-## Securing Xedge: Standalone and Mako Server Versions
+# Run Lua applications with Xedge
 
-[Xedge](https://realtimelogic.com/ba/doc/en/Xedge.html) can run as standalone
-firmware or as a Mako Server application. Both use the host's named-key TPM
-API: softTPM by default, or a compatible PSA Crypto provider in custom builds.
-Key protection depends on correct platform setup, root custody, and application
-access control. Start with the
-[native security settings](https://realtimelogic.com/ba/examples/xedge/readme.html#security)
-and [PSA integration guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html).
+Start your Lua app in the Xedge browser editor on Mako Server.
+When your board is ready, [move the same pages to the device](https://realtimelogic.com/ba/doc/en/FirstEmbedded.html#deploy)
+and keep using the same editor. [Compare the two versions](https://realtimelogic.com/ba/doc/en/Xedge.html#versions).
 
-### Standalone configuration
+## Choose how to run Xedge
 
-The build selects `.lua/tpm.lua`; PSA packages replace it with Mako's
-`psatpm.lua`. `.config` does not select a backend at runtime.
+| Where you run Xedge | What starts it | Guide |
+| --- | --- | --- |
+| On a device | [`.config`](.config) opens the network ports and starts Xedge. | [Build standalone Xedge](https://realtimelogic.com/ba/examples/xedge/readme.html#compiling) |
+| On Mako Server | Mako runs [`.preload`](.preload) and supplies the shared Lua libraries. | [Run Xedge on Mako](https://realtimelogic.com/ba/doc/en/Mako.html#ide) |
 
-PSA firmware must supply `int xedgeInitPsa(void)`. Xedge calls this platform
-hook before resource verification and Lua creation; return `0` on success or
-a nonzero error to stop startup. See the
-[hook contract](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAHowItWorks.html#psa-xedge-init).
-Rebuild the host and resources together. During debugger restarts, `.config`
-closes Xedge's listeners before Lua teardown; the provider and key store stay open.
-
-Standalone Xedge deliberately uses a global key for AES-GCM encryption of
-`xcfg.bin`, allowing configuration transfer within an OEM product trust domain.
-softTPM retains `SHA256(gpkey)`. PSA uses
-`SHA256(ba.tpm.globalkey("xedge.config",64))`. The OEM must securely provision
-the same global root value and matching derivation settings on participating
-devices. A common numeric root ID alone does not produce a common key.
-
-With two independently generated device-specific PSA roots, the same Lua code
-makes configuration device-specific. An OEM may also customize the call to
-`uniquekey`. Changing roots, moving from the older PSA PBKDF2 derivation, or
-switching softTPM/PSA requires a controlled migration or
-configuration reset; no automatic software-decryption fallback is supplied.
-Retain PSA signing keys separately: copying `xcfg.bin` does not transfer them.
-
-### Xedge hosted in Mako
-
-Build with `BAS-Resources/build/XedgeMako.cmd` or `XedgeMako.sh`, and use the
-matching `mako.zip`. Xedge inherits Mako's TPM, listeners, and shared modules.
-Its configuration key is derived with `ba.tpm.uniquekey(secret,64)` and SHA-256.
-The `.preload` value named `secret` is a derivation label; it does not replace
-the protected device root. Configuration remains device-bound with either
-backend, assuming distinct device roots.
-
-Protect code integrity with
-[signed packages](https://realtimelogic.com/ba/doc/en/C/reference/html/SignEncZip.html)
-and the native verification settings. Encrypting a derivation label is not a
-substitute for protecting the root or controlling which Lua code may request
-derivations. Keep the original device identity and derivation label through
-updates when retaining encrypted configuration.
+Use the [Windows and Linux build instructions](../../build/README.md#choose-a-package)
+if you want to customize either package.
 
 ## Register an existing directory
 
-Xedge exposes `xedge.registerapp(cfg)` when the host provides persistent
-configuration storage. Use it to make an existing directory a managed
-application. Xedge owns the registration. The caller owns the files.
+[Select an existing folder](https://realtimelogic.com/ba/doc/en/Xedge.html#creating)
+to edit the files in place. When the app is ready to ship, you can
+[run it from a ZIP](https://realtimelogic.com/ba/doc/en/Xedge.html#product).
+
+The following example uses internal helpers in [`xedge.lua`](.lua/xedge.lua).
+For the public functions, see the [Xedge Lua API](https://realtimelogic.com/ba/doc/en/Xedge.html#api).
+
+On a host that can save settings, `xedge.registerapp(cfg)` registers a
+folder without replacing another app. Here it starts a pump controller
+at `/pump/`. If the folder is in Mako's home directory, use
+`home/PumpController` for `url`.
 
 ```lua
 -- Start a tested directory app at /pump/ and restore it at the next boot.
@@ -65,52 +37,79 @@ local ok,err=xedge.registerapp{
 if not ok then trace(err) end
 ```
 
-The required table `cfg` has these fields.
+On success, the call returns `true`. You can open `/pump/` on the server,
+and Xedge starts the app again at the next boot.
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `name` | string, required | Unique app name. Start with a letter or digit. Letters, digits, underscores and hyphens are allowed. |
-| `url` | string, required | Named IO and one existing directory, separated by `/`. Both parts allow letters, digits, underscores and hyphens. Use `home/PumpController` on Mako. |
-| `dirname` | string, optional | One HTTP segment using those characters, `""` for root, or omit for a background app. |
-| `running` | boolean, optional | Start immediately. Defaults to true. A stopped app remains stopped on boot. |
-| `autostart` | boolean, optional | Resume a running app on boot. Defaults to true. |
+### Choose the settings for your app
 
-Invalid argument types or syntax raise a Lua error. A successful registration
-returns `true`. A conflict, IO error, startup failure or configuration failure
-returns `nil` and an error string. The operation never chooses a different
-name, replaces another registration or deletes the directory.
+| Field | What to put in `cfg` |
+| --- | --- |
+| `name` | Required. Start with a letter or digit. You can also use underscores and hyphens after the first character. |
+| `url` | Required. Give the file system and one existing folder, separated by `/`. Both parts can contain letters, digits, underscores and hyphens. |
+| `dirname` | One web path segment using the same characters as a folder name. Use `""` for the server root or omit it for a background app. |
+| `running` | Defaults to `true`. Set to `false` to register the app without starting it. |
+| `autostart` | Defaults to `true`. Set to `false` for manual startup after a reboot. A stopped app stays stopped either way. |
 
-Use `xedge.appowner(name,url,dirname)` to check for conflicts first. Each
-argument is an optional string with the meaning above. Omit a check with
-`nil`. The result is the owner's name and a matching field (`"name"`,
-`"url"`, `"dirname"` or `"io"`), both strings, or no values when free.
-Checks ignore case and include stopped and pending registrations, named IOs
-and the reserved `rtl` mount. This lookup covers Xedge-managed applications.
+Use strings for the first three fields and Boolean values for the last
+two. An invalid type or format raises a Lua error. A conflict or a
+failure to open the folder, start the app or save the settings returns
+`nil` and an error message. Xedge leaves your files and existing
+registrations in place.
 
-## Xedge internal data structure:
-```
-xedge:
-  cfg:
-    apps{}:
-      k: "name"
-      v:
-        name="name" -- same name as 'k' - the IO name (ion)
-        url="io/path" -- path is http://domain/fs/ if net
-        running: true/false
-        if LSP app:
-        dirname: -- blank if root
-        priority: number
-  apps{}:
-    k: "name"
-    v: {io,env,dir,envs,pages} -- dir set for LSP apps
-      env{}: -- page table _ENV for xlua files
-       k: relative path (uri)
-       v: table/env
-      pages{}: -- page table for LSP. Not set if not an LSP app.
-       k: relative path (uri)
-       v: table/env
-```
+### Check whether a name or path is available
 
-function xedge.init()
+Even a stopped app keeps its name, folder and web path. To find out
+which app has reserved one of them, call `xedge.appowner(name,url,dirname)`.
+Use `nil` to skip a check.
+For example, `xedge.appowner(nil,nil,"pump")` returns no values if
+`/pump/` is available. After registration it returns `"PumpController"`
+and `"dirname"`.
 
-Called at startup by .config, Xedge4Mako.lua, or if no disk IO, from LSP page, which receives data from browser's local storage. The function initializes Xedge and starts all applications with active state 'running'.
+The second value tells you what matched. It can be `"name"`, `"url"`,
+`"dirname"` or `"io"` for a file system name. Xedge reserves `/rtl/`
+for the editor. Checks ignore case and include registrations in progress.
+
+## What runs when you open a page?
+
+Use [`.preload`](https://realtimelogic.com/ba/doc/en/LuaApplications.html#startup)
+to set up data that several pages share. Xedge runs it once when the app
+starts. A Lua Server Page (LSP) runs each time you request it. Try the light
+switch in [How BAS Runs Lua](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#boot)
+to see why a refresh leaves the light on. The [Xedge example](https://realtimelogic.com/ba/doc/en/Xedge.html#apps)
+shows how an app shares variables with its `.xlua` files.
+
+## Securing Xedge (standalone and Mako Server versions)
+
+An operator may need to check the pump without being able to edit its
+control software. [Set up editor sign-in](https://realtimelogic.com/ba/doc/en/Xedge.html#auth)
+and [control access to your apps separately](https://realtimelogic.com/ba/doc/en/Xedge.html#security).
+Before deploying firmware, see [how to verify signed packages](https://realtimelogic.com/ba/examples/xedge/readme.html#signed-zip).
+
+### Standalone configuration
+
+Xedge encrypts its settings in `xcfg.bin`. To share this file, devices
+must derive the same key. Before changing keys, recover the settings
+you need with the original setup. Keep signing keys separately.
+See [which devices can read a copy](https://realtimelogic.com/ba/doc/en/Xedge.html#config-encryption).
+
+### Set up PSA in your firmware
+
+Xedge uses a software Trusted Platform Module (TPM) by default.
+To use your platform's key store with Platform Security Architecture
+(PSA) Crypto, follow the [firmware setup guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAHowItWorks.html#psa-xedge-init)
+and [build the matching resources](../../build/README.md#psa-resources).
+
+### Xedge hosted in Mako
+
+Xedge uses [Mako's key store](https://realtimelogic.com/ba/doc/en/Mako.html#psa).
+Keep the device's root key and the `secret` label in `.preload` unchanged
+across updates so Xedge can still [read its encrypted settings](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAHowItWorks.html#psa-xedge-storage).
+
+## Xedge internal data structure
+
+In [`xedge.lua`](.lua/xedge.lua), `xinit` loads the settings and
+`appsInit` restores apps in order of startup priority. For the pump
+controller, `xcfg.apps.PumpController` holds the saved registration.
+While the app runs, `apps.PumpController` gives it a file system, a
+shared Lua environment and an `envs` table with one environment per
+`.xlua` file. See [what happens when an app starts and stops](https://realtimelogic.com/ba/doc/en/LuaApplications.html#lifecycle).

@@ -35,13 +35,13 @@ local function init(cfg,loginOrOptions,options)
       cfg.client_secret_expires=expires
    end
    local untilTime=assert(date(expires),"Invalid Entra credential expiration")
-   local owner,alerts,mode={},{},{}
+   local active,alerts,mode=true,{},{}
    local saving
    local function log(msg)
       if options.log then pcall(options.log,msg) else trace("SSO:",msg) end
    end
    local function notify(kind,msg,context,n)
-      if owner and options.notify and not pcall(options.notify,
+      if active and options.notify and not pcall(options.notify,
          {kind=kind,message=msg..(context or ""),expires=expires,days=n}) then
          log("Notification callback failed")
       end
@@ -86,8 +86,6 @@ local function init(cfg,loginOrOptions,options)
    if not client then return nil,err end
 
    local function redirect(req,candidate)
-      local session=req:session()
-      if owner and session then oauth._pending(session)[owner]=nil end
       local ok,e=mode.begin(req,candidate)
       if ok then return true end
       if e=="starting" then return nil,"Microsoft sign-in is initializing. Try again shortly.",nil,e end
@@ -96,7 +94,7 @@ local function init(cfg,loginOrOptions,options)
 
    -- The callback may complete synchronously, asynchronously or after unload.
    local function activate(value,context)
-      owner,alerts={},{}
+      alerts={}
       mode.activate(value.secret)
       expires,untilTime=value.expires,value.time
       cfg.client_secret,cfg.client_secret_expires=value.secret,expires
@@ -117,7 +115,6 @@ local function init(cfg,loginOrOptions,options)
    end
 
    local function login(req)
-      local session=req:session()
       local context=options.context and options.context(req) or ""
       local h,p,value=client:login(req)
       if h then
@@ -125,16 +122,15 @@ local function init(cfg,loginOrOptions,options)
          if value then activate(value,context) end
          return h,p
       end
-      if not owner then return nil,"Microsoft sign-in is closed." end
+      if not active then return nil,"Microsoft sign-in is closed." end
       log("Microsoft sign-in failed ("..p..")"..context)
-      if p=="credential" and not saving and session then
+      if p=="credential" and not saving then
          for _,code in ipairs(value) do
             local kind=kinds[code]
             if kind then
                alert(kind,context)
-               local ok,token=pcall(oauth._random)
-               if ok and owner then
-                  oauth._pending(session)[owner]={token=token,time=os.time(),start=ba.clock()}
+               local token=mode.recovery(req)
+               if token then
                   return nil,"Check the Microsoft Entra client secret.",value,token
                end
             end
@@ -144,27 +140,21 @@ local function init(cfg,loginOrOptions,options)
    end
 
    local function rotate(req,secret,expiresAt,token)
-      local session=req:session()
-      local r=session and oauth._pending(session)[owner]
-      if not owner or saving or not r or not token or req:method()~="POST" or
-         r.token~=token or oauth._expired(r,600) then
+      local r=not saving and mode.redeem(req,token)
+      if not r then
          return nil,"The replacement form is invalid or expired."
       end
       local t,err=date(expiresAt)
       if type(secret)~="string" or #secret<8 or #secret>512 or secret:find("%c") then
          err="Enter the client secret value."
       elseif not t or t<=os.time() then err="Enter a future expiration date." end
-      if err then
-         local ok,nextToken=pcall(oauth._random)
-         r.token=ok and nextToken or nil
-         return nil,err,r.token
-      end
+      if err then return nil,err,mode.recovery(req,r) end
       return redirect(req,{secret=secret,expires=expiresAt,time=t})
    end
 
    return {sendredirect=function(req) return redirect(req) end,
       login=login,rotate=rotate,decode=mode.decode,
-      close=function() owner,saving=nil,nil return client:close() end}
+      close=function() active,saving=false,nil return client:close() end}
 end
 
 return {init=init}

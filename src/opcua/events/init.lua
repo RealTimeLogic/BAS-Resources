@@ -7,11 +7,11 @@ local tools = require("opcua.tools")
 local Attr = const.AttributeId
 local NodeClass = const.NodeClass
 
-local BaseEventType = "i=2041"
-local EventQueueOverflowEventType = "i=3035"
-local ServerObject = "i=2253"
-local HasEventSource = "i=36"
-local HasNotifier = "i=48"
+local BaseEventType <const> = "i=2041"
+local EventQueueOverflowEventType <const> = "i=3035"
+local ServerObject <const> = "i=2253"
+local HasEventSource <const> = "i=36"
+local HasNotifier <const> = "i=48"
 
 local M = {}
 M.__index = M

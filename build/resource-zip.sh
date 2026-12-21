@@ -1,15 +1,26 @@
 #!/bin/bash
 # Run from the populated resource directory. The archive is outside that directory.
 archive="$PWD/$1"
-pack() { zip -D -X -q -u -r -9 "$archive" .; }
+standalone=$2
+minify=${BAS_MINIFY_LUA:-$2}
+mode=
+if [[ $standalone == yes && ${XEDGE_PRECOMPILE_LUA,,} == yes ]]; then mode=bytecode; fi
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
+pack() {
+    if [[ $standalone == yes && -n $xlua ]]; then
+        "$xlua" "$script_dir/xedgezip.lua" "$archive"
+    else
+        echo "Creating ZIP with zip (level 9)."
+        zip -D -X -q -u -r -9 "$archive" .
+    fi
+}
 
-if [[ ${BAS_MINIFY_LUA:-$2} != yes ]]; then
+xlua=
+if [[ $standalone != yes && $minify != yes ]]; then
     pack
     exit $?
 fi
 
-script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
-script="$script_dir/luapack.lua"
 bundled_xlua="$script_dir/../tools/linux/xlua"
 # Git checkouts may not preserve executable permission on the bundled tool.
 if [[ -f $bundled_xlua && ! -x $bundled_xlua ]]; then
@@ -17,21 +28,24 @@ if [[ -f $bundled_xlua && ! -x $bundled_xlua ]]; then
 fi
 # PATH can already contain the bundled tool. Keep looking if it cannot run here.
 probe="assert(_VERSION=='Lua 5.5' and os.files and os.stat and require('lpeg'))"
+if [[ $standalone == yes ]]; then probe+=" assert(ba.openio and ba.mkio)"; fi
 while IFS= read -r xlua; do
     if "$xlua" -e "$probe" >/dev/null 2>&1; then break; fi
     xlua=
 done < <(printf '%s\n' "$bundled_xlua"; type -aP xlua)
 
 if [[ -z $xlua ]]; then
-    echo "Warning: no compatible xlua with LPeg. Packaging original Lua files." >&2
-elif scratch=$(mktemp -d -- "$PWD.luamin.XXXXXXXX"); then
-    trap 'rm -rf -- "$scratch"' EXIT
-    if cp -RL . "$scratch" && (cd "$scratch" && "$xlua" "$script" .); then
-        (cd "$scratch" && pack)
-        exit $?
+    if [[ -n $mode ]]; then echo "Xedge bytecode requires a compatible xlua." >&2; exit 1; fi
+    echo "Warning: no compatible xlua. Using zip with the original Lua files." >&2
+elif [[ -n $mode || $minify == yes ]]; then
+    if scratch=$(mktemp -d -- "$PWD.luamin.XXXXXXXX"); then
+        trap 'rm -rf -- "$scratch"' EXIT
+        if cp -RL . "$scratch" && (cd "$scratch" && "$xlua" "$script_dir/luapack.lua" . "$mode"); then
+            (cd "$scratch" && pack)
+            exit $?
+        fi
     fi
+    if [[ -n $mode ]]; then echo "Xedge bytecode build failed." >&2; exit 1; fi
     echo "Warning: Lua minification failed. Packaging original Lua files." >&2
-else
-    echo "Warning: could not stage Lua minification. Packaging original Lua files." >&2
 fi
 pack

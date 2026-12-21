@@ -147,22 +147,24 @@ end
 
 
 local H={}
-function H:certificate()  return self.raw:certificate() end
-function H:cookie() return self.raw:cookie() end
-function H:header(name) return self.raw:header(name) end
-function H:headerpairs() return self.raw:headerpairs() end
-function H:timeout(ms) return self.raw:timeout(ms) end
-function H:write(data) return self.raw:write(data) end
+-- Preserve the argument counts of the native methods, including nil.
+for _,name in ipairs{"certificate","cookie","headerpairs","cipher","tlsinfo","trusted","sockname","peername"} do
+   H[name]=function(self)
+      local raw=self.raw
+      return raw[name](raw)
+   end
+end
+for _,name in ipairs{"header","timeout","write"} do
+   H[name]=function(self,arg)
+      local raw=self.raw
+      return raw[name](raw,arg)
+   end
+end
 function H:read(size)
    local ok,e1,e2,e3=checkStatus(self)
    if ok then return self.raw:read(size) end
    return nil,e1,e2,e3
 end
-function H:cipher() return self.raw:cipher() end
-function H:tlsinfo() return self.raw:tlsinfo() end
-function H:trusted() return self.raw:trusted() end
-function H:sockname() return self.raw:sockname() end
-function H:peername() return self.raw:peername() end
 function H:status()
    local ok,e1,e2,e3=checkStatus(self)
    if ok then return self.statuscode end
@@ -216,25 +218,10 @@ function env.create(op)
    op = op and mkop({},op) or {}
    local raw,err=http.create(op)
    if not raw then return nil,err end
-   local h={
-      raw=raw,
-      -- statuscode set later
-   }
-   local t={
-      "shark",
-      "persistent",
-      "intf",
-      "ipv6",
-      "proxy",
-      "proxyport",
-      "socks",
-      "proxyuser",
-      "proxypass"
-   }
-   for _,v in ipairs(t) do op[v]=nil end
-   h.op=op
-   h.nop=op
-   return setmetatable(h, {__index=H})
+   -- Only request defaults belong on the client after the connection is created.
+   op.shark,op.persistent,op.intf,op.ipv6=nil
+   op.proxy,op.proxyport,op.socks,op.proxyuser,op.proxypass=nil
+   return setmetatable({raw=raw,op=op,nop=op}, {__index=H})
 end
 
 function env.getmetatable()

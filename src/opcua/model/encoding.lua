@@ -16,32 +16,39 @@ local function getTypeInfo(codec, nodeId)
   return info
 end
 
+local function forward(key)
+  return function(s, ...)
+    local backend = s.Serializer
+    return backend[key](backend, ...)
+  end
+end
+
 local Codec <const> = {
-  bit = function(s, ...) return s.Serializer:bit(...) end,
-  boolean = function(s, ...) return s.Serializer:boolean(...) end,
-  int8 = function(s, ...) return s.Serializer:int8(...) end,
-  uint8 = function(s, ...) return s.Serializer:uint8(...) end,
-  byte = function(s, ...) return s.Serializer:byte(...) end,
-  int16 = function(s, ...) return s.Serializer:int16(...) end,
-  uint16 = function(s, ...) return s.Serializer:uint16(...) end,
-  int32 = function(s, ...) return s.Serializer:int32(...) end,
-  uint32 = function(s, ...) return s.Serializer:uint32(...) end,
-  int64 = function(s, ...) return s.Serializer:int64(...) end,
-  uint64 = function(s, ...) return s.Serializer:uint64(...) end,
-  float = function(s, ...) return s.Serializer:float(...) end,
-  double = function(s, ...) return s.Serializer:double(...) end,
-  dateTime = function(s, ...) return s.Serializer:dateTime(...) end,
-  string = function(s, ...) return s.Serializer:string(...) end,
-  guid = function(s, ...) return s.Serializer:guid(...) end,
-  byteString = function(s, ...) return s.Serializer:byteString(...) end,
-  xmlElement = function(s, ...) return s.Serializer:xmlElement(...) end,
-  nodeId = function(s, ...) return s.Serializer:nodeId(...) end,
-  expandedNodeId = function(s, ...) return s.Serializer:expandedNodeId(...) end,
-  statusCode = function(s, ...) return s.Serializer:statusCode(...) end,
-  qualifiedName = function(s, ...) return s.Serializer:qualifiedName(...) end,
-  localizedText = function(s, ...) return s.Serializer:localizedText(...) end,
-  diagnosticInfo = function(s, ...) return s.Serializer:diagnosticInfo(...) end,
-  array = function(s, ...) return s.Serializer:array(...) end,
+  bit = forward("bit"),
+  boolean = forward("boolean"),
+  int8 = forward("int8"),
+  uint8 = forward("uint8"),
+  byte = forward("byte"),
+  int16 = forward("int16"),
+  uint16 = forward("uint16"),
+  int32 = forward("int32"),
+  uint32 = forward("uint32"),
+  int64 = forward("int64"),
+  uint64 = forward("uint64"),
+  float = forward("float"),
+  double = forward("double"),
+  dateTime = forward("dateTime"),
+  string = forward("string"),
+  guid = forward("guid"),
+  byteString = forward("byteString"),
+  xmlElement = forward("xmlElement"),
+  nodeId = forward("nodeId"),
+  expandedNodeId = forward("expandedNodeId"),
+  statusCode = forward("statusCode"),
+  qualifiedName = forward("qualifiedName"),
+  localizedText = forward("localizedText"),
+  diagnosticInfo = forward("diagnosticInfo"),
+  array = forward("array"),
 
   variant = function(s, ...)
     if s.IsEncoder then
@@ -68,14 +75,14 @@ local Codec <const> = {
   endField = function(s, name) return s.Serializer:endField(name) end,
   beginObject = function(s) return s.Serializer:beginObject() end,
   endObject = function(s) return s.Serializer:endObject() end,
-  beginArray = function(s, ...) return s.Serializer:beginArray(...) end,
-  endArray = function(s, ...) return s.Serializer:endArray(...) end,
+  beginArray = forward("beginArray"),
+  endArray = forward("endArray"),
   stackLast = function(s)
     return s.Serializer:stackLast()
   end,
 
-  hello = function(s, ...) return s.Serializer:hello(...) end,
-  acknowledge = function(s, ...) return s.Serializer:acknowledge(...) end
+  hello = forward("hello"),
+  acknowledge = forward("acknowledge")
 }
 
 Codec["i=1"] = Codec.boolean

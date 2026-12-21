@@ -67,69 +67,20 @@ function T.hexPrint(d, f)
     eol = '\n'
   end
 
-  local x = T.index
-
   local len = #d
-  for i=1,len-(len%16),16 do
-    local v1 = x(d,i)
-    local v2 = x(d,i+1)
-    local v3 = x(d,i+2)
-    local v4 = x(d,i+3)
-    local v5 = x(d,i+4)
-    local v6 = x(d,i+5)
-    local v7 = x(d,i+6)
-    local v8 = x(d,i+7)
-    local v9 = x(d,i+8)
-    local v10 = x(d,i+9)
-    local v11 = x(d,i+10)
-    local v12 = x(d,i+11)
-    local v13 = x(d,i+12)
-    local v14 = x(d,i+13)
-    local v15 = x(d,i+14)
-    local v16 = x(d,i+15)
-
-    local text= fmt(
-        "%04X | 0x%02X, 0x%02X, 0x%02X, 0x%02X,  0x%02X, 0x%02X, 0x%02X, 0x%02X,  0x%02X, 0x%02X, 0x%02X, 0x%02X,  0x%02X, 0x%02X, 0x%02X, 0x%02X, |%s%s%s%s%s%s%s%s %s%s%s%s%s%s%s%s|%s",
-        i-1,
-        v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13,v14,v15,v16,
-        ch(v1),ch(v2),ch(v3),ch(v4),ch(v5),ch(v6),ch(v7),ch(v8),ch(v9),ch(v10),ch(v11),ch(v12),ch(v13),ch(v14),ch(v15),ch(v16),
-        eol
-      )
-    f(text)
-  end
-
-  -- print symbols for corresponding bytes
-  if (len%16) ~= 0 then
-    local tail = {}
-    local off = len - (len%16)
-    tins(tail, fmt("%04X | ", off))
+  local line = {}
+  for off=0,len-1,16 do
+    local full = off + 16 <= len
+    line[1] = fmt("%04X | ", off)
     for i=1,16 do
-      if i == 5 or i == 9 or i == 13 then
-        tins(tail, " ")
-      end
-
-      if off+i <= len then
-        local v = x(d,off+i)
-        tins(tail, fmt("0x%02X, ", v))
-      else
-        tins(tail, "      ")
-      end
+      local v = off+i <= len and T.index(d, off+i)
+      local gap = i > 1 and i % 4 == 1
+      line[i+1] = (gap and " " or "") .. (v and fmt("0x%02X, ", v) or "      ")
+      line[i+18] = (full and i == 9 and " " or "") .. (v and ch(v) or " ")
     end
-
-    tins(tail, "|")
-
-    for i=1,17 do
-      if off+i <= len then
-        local v = x(d,off+i)
-        tins(tail, ch(v))
-      else
-        tins(tail, " ")
-      end
-    end
-
-    tins(tail, "|")
-    tins(tail, eol)
-    f(table.concat(tail, ""))
+    line[18] = "|"
+    line[35] = (full and "|" or " |") .. eol
+    f(tconcat(line))
   end
 end
 
@@ -202,37 +153,18 @@ function T.numberValid(v, mn, mx)
   return type(v) == 'number' and v >= mn and v <= mx
 end
 
-function T.sbyteValid(v)
-  return T.numberValid(v, -128, 127)
+local function integerRange(lo, hi)
+  return function(v) return T.numberValid(v, lo, hi) end
 end
 
-function T.byteValid(v)
-  return T.numberValid(v, 0, 255)
-end
-
-function T.int16Valid(v)
- return T.numberValid(v, -32768, 32767)
-end
-
-function T.uint16Valid(v)
-  return T.numberValid(v, 0, 65535)
-end
-
-function T.int32Valid(v)
-  return T.numberValid(v, -2147483648, 2147483647)
-end
-
-function T.uint32Valid(v)
-  return T.numberValid(v, 0, 4294967295)
-end
-
-function T.int64Valid(v)
-  return T.numberValid(v, -9223372036854775808, 9223372036854775807)
-end
-
-function T.uint64Valid(v)
-  return T.numberValid(v, 0, math.maxinteger)
-end
+T.sbyteValid = integerRange(-128, 127)
+T.byteValid = integerRange(0, 255)
+T.int16Valid = integerRange(-32768, 32767)
+T.uint16Valid = integerRange(0, 65535)
+T.int32Valid = integerRange(-2147483648, 2147483647)
+T.uint32Valid = integerRange(0, 4294967295)
+T.int64Valid = integerRange(-9223372036854775808, 9223372036854775807)
+T.uint64Valid = integerRange(0, math.maxinteger)
 
 function T.floatValid(v)
   return type(v) == 'number'
@@ -345,6 +277,40 @@ for name, valueType in pairs(VariantType) do
   T.variant[name:lower()] = variantConstructor(valueType)
 end
 
+-- OPC UA built-in type IDs 1 through 25. Each codec handles Null separately.
+local variantMethods = {
+  "boolean",
+  "sbyte",
+  "byte",
+  "int16",
+  "uint16",
+  "int32",
+  "uint32",
+  "int64",
+  "uint64",
+  "float",
+  "double",
+  "string",
+  "dateTime",
+  "guid",
+  "byteString",
+  "xmlElement",
+  "nodeId",
+  "expandedNodeId",
+  "statusCode",
+  "qualifiedName",
+  "localizedText",
+  "extensionObject",
+  "dataValue",
+  "variant",
+  "diagnosticInfo"
+}
+
+function T.variantMethod(codec, id)
+  local method = variantMethods[id]
+  return method and codec[method]
+end
+
 function T.variantValid(val)
   if type(val) ~= 'table' then
     return false
@@ -374,35 +340,7 @@ function T.variantValid(val)
     end
   end
 
-  if val.Type == VariantType.Boolean then
-    return variantDataValid(val.Value, T.booleanValid, sz)
-  elseif val.Type == VariantType.SByte then
-    return variantDataValid(val.Value, T.sbyteValid, sz)
-  elseif val.Type == VariantType.Byte then
-    return variantDataValid(val.Value, T.byteValid, sz)
-  elseif val.Type == VariantType.Int16 then
-    return variantDataValid(val.Value, T.int16Valid, sz)
-  elseif val.Type == VariantType.UInt16 then
-    return variantDataValid(val.Value, T.uint16Valid, sz)
-  elseif val.Type == VariantType.Int32 then
-    return variantDataValid(val.Value, T.int32Valid, sz)
-  elseif val.Type == VariantType.UInt32 then
-    return variantDataValid(val.Value, T.uint32Valid, sz)
-  elseif val.Type == VariantType.Int64 then
-    return variantDataValid(val.Value, T.int64Valid, sz)
-  elseif val.Type == VariantType.UInt64 then
-    return variantDataValid(val.Value, T.uint64Valid, sz)
-  elseif val.Type == VariantType.Float then
-    return variantDataValid(val.Value, T.floatValid, sz)
-  elseif val.Type == VariantType.Double then
-    return variantDataValid(val.Value, T.doubleValid, sz)
-  elseif val.Type == VariantType.String then
-    return variantDataValid(val.Value, T.stringValid, sz)
-  elseif val.Type == VariantType.DateTime then
-    return variantDataValid(val.Value, T.doubleValid, sz)
-  elseif val.Type == VariantType.Guid then
-    return variantDataValid(val.Value, T.guidValid, sz)
-  elseif val.Type == VariantType.ByteString then
+  if val.Type == VariantType.ByteString then
     if type(val.Value) == 'table' then
       if #val.Value == 0 then
         return true
@@ -422,86 +360,27 @@ function T.variantValid(val)
       end
     end
     return type(val.Value) == 'string'
-  elseif val.Type == VariantType.XmlElement then
-    return variantDataValid(val.Value, T.xmlElementValid, sz)
-  elseif val.Type == VariantType.NodeId then
-    return variantDataValid(val.Value, T.nodeIdValid, sz)
-  elseif val.Type == VariantType.ExpandedNodeId then
-    return variantDataValid(val.Value, T.nodeIdValid, sz)
-  elseif val.Type == VariantType.StatusCode then
-    return variantDataValid(val.Value, T.uint32Valid, sz)
-  elseif val.Type == VariantType.QualifiedName then
-    return variantDataValid(val.Value, T.qualifiedNameValid, sz)
-  elseif val.Type == VariantType.LocalizedText then
-    return variantDataValid(val.Value, T.localizedTextValid, sz)
-  elseif val.Type == VariantType.ExtensionObject then
-    return variantDataValid(val.Value, T.extensionObjectValid, sz)
-  elseif val.Type == VariantType.DataValue then
-    return variantDataValid(val.Value, T.dataValueValid, sz)
-  elseif val.Type == VariantType.Variant then
-    return variantDataValid(val.Value, T.variantValid, sz)
-  elseif val.Type == VariantType.DiagnosticInfo then
-    return variantDataValid(val.Value, T.diagnosticInfoValid, sz)
   end
 
-  return false
+  local method = variantMethods[val.Type]
+  if not method then
+    return false
+  end
+  if val.Type == VariantType.DateTime then
+    method = "double"
+  elseif val.Type == VariantType.ExpandedNodeId then
+    method = "nodeId"
+  elseif val.Type == VariantType.StatusCode then
+    method = "uint32"
+  end
+  return variantDataValid(val.Value, T[method .. "Valid"], sz)
 end
-
 
 function T.getVariantTypeId(val)
   local t = val.Type
-  if t == VariantType.Boolean then
-    return "i=1"
-  elseif t == VariantType.SByte then
-    return "i=2"
-  elseif t == VariantType.Byte then
-    return "i=3"
-  elseif t == VariantType.Int16 then
-    return "i=4"
-  elseif t == VariantType.UInt16 then
-    return "i=5"
-  elseif t == VariantType.Int32 then
-    return "i=6"
-  elseif t == VariantType.UInt32 then
-    return "i=7"
-  elseif t == VariantType.Int64 then
-    return "i=8"
-  elseif t == VariantType.UInt64 then
-    return "i=9"
-  elseif t == VariantType.Float then
-    return "i=10"
-  elseif t == VariantType.Double then
-    return "i=11"
-  elseif t == VariantType.String then
-    return "i=12"
-  elseif t == VariantType.DateTime then
-    return "i=13"
-  elseif t == VariantType.Guid then
-    return "i=14"
-  elseif t == VariantType.ByteString then
-    return "i=15"
-  elseif t == VariantType.XmlElement then
-    return "i=16"
-  elseif t == VariantType.NodeId then
-    return "i=17"
-  elseif t == VariantType.ExpandedNodeId then
-    return "i=18"
-  elseif t == VariantType.StatusCode then
-    return "i=19"
-  elseif t == VariantType.QualifiedName then
-    return "i=20"
-  elseif t == VariantType.LocalizedText then
-    return "i=21"
-  elseif t == VariantType.ExtensionObject then
-    return "i=22"
-  elseif t == VariantType.DataValue then
-    return "i=23"
-  elseif t == VariantType.Variant then
-    return "i=24"
-  elseif t == VariantType.DiagnosticInfo then
-    return "i=25"
+  if variantMethods[t] then
+    return fmt("i=%d", t)
   end
-
   error("unknown variant type".. tostring(t))
 end
 

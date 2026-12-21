@@ -72,7 +72,6 @@ local function GetDatatype(dt, aliases)
   return nId
 end
 
-
 local trim_spaces = function(s)
   return strmatch(s,"^%s*(.-)%s*$")
 end
@@ -91,7 +90,13 @@ function NilParser.createParser (--[[self, tagname]])
   return nil, NilParser
 end
 
-local LocalizedTextAttributeParser = {
+-- Each element owns its fields. Only the parser methods are shared.
+local function parserType(methods)
+  methods.__index = methods
+  return methods
+end
+
+local LocalizedTextAttributeParser = parserType {
   text = function (self, text)
     self.Text = self.Text and self.Text .. text or text
   end,
@@ -106,9 +111,7 @@ local LocalizedTextAttributeParser = {
 }
 
 local function newLocalizedTextAttributeParser(nId, model, attrId)
-  local parser = { NodeId = nId, Model=model, AttrId = attrId}
-  setmetatable(parser, {__index = LocalizedTextAttributeParser})
-  return parser
+  return setmetatable({NodeId = nId, Model = model, AttrId = attrId}, LocalizedTextAttributeParser)
 end
 
 --[[
@@ -133,7 +136,7 @@ end
 --- Aliases
 ---------------------------------------------------------
 
-local AliasParser = {
+local AliasParser = parserType {
   createParser = function (--[[self, tagname]])
     return "ERROR"
   end,
@@ -156,37 +159,19 @@ local AliasParser = {
   end,
 }
 
-local function newAliasParser(model)
-  local parser = {
-    model = model
-  }
-
-  setmetatable(parser, {__index = AliasParser})
-  return parser
-end
-
-local AliasesParser = {
+local AliasesParser = parserType {
   createParser = function (self, tagname)
     if tagname == "Alias" then
-      return nil, newAliasParser(self.model)
+      return nil, setmetatable({ model = self.model }, AliasParser)
     end
   end,
 }
-
-local function newAliasesParser(model)
-  local parser = {
-    model = model
-  }
-
-  setmetatable(parser, {__index = AliasesParser})
-  return parser
-end
 
 -------------------------------------------------------------
 -- Models
 -------------------------------------------------------------
 
-local RequiredModelParser = {
+local RequiredModelParser = parserType {
   createParser = function(--[[self, tagName]])
     return "RequiredModel cannot have children"
   end,
@@ -202,19 +187,10 @@ local RequiredModelParser = {
   end
 }
 
-local function newRequiredModelParser(models)
-  local parser = {
-    models = models
-  }
-
-  setmetatable(parser, {__index = RequiredModelParser})
-  return parser
-end
-
-local ModelParser = {
+local ModelParser = parserType {
   createParser = function(self, tagname)
     if tagname == "RequiredModel" then
-      return nil, newRequiredModelParser(self.Model.RequiredModels)
+      return nil, setmetatable({ models = self.Model.RequiredModels }, RequiredModelParser)
     end
   end,
   attribs = function(self, attribs)
@@ -228,40 +204,19 @@ local ModelParser = {
   end
 }
 
-local function newModelParser(models)
-  local parser = {
-    Models = models,
-    Model = {
-      RequiredModels = {}
-    }
-  }
-
-  setmetatable(parser, {__index = ModelParser})
-  return parser
-end
-
-
-local ModelsParser = {
+local ModelsParser = parserType {
   createParser = function(self, tagname)
     if tagname == "Model" then
-      return nil, newModelParser(self.Models)
+      return nil, setmetatable({ Models = self.Models, Model = { RequiredModels = {} } }, ModelParser)
     end
   end
 }
-local function newModelsParser(models)
-  local parser = {
-    Models = models
-  }
-
-  setmetatable(parser, {__index = ModelsParser})
-  return parser
-end
 
 -------------------------------------------------------------
 -- NamespaceUris
 -------------------------------------------------------------
 
-local NamespaceUriParser = {
+local NamespaceUriParser = parserType {
   text = function (self, text)
     self.Uri = trim_spaces(text)
   end,
@@ -281,37 +236,20 @@ local NamespaceUriParser = {
     self.UaNodeset.Namespaces[self.Uri] = namespace
   end,
 }
-local function newNamespaceUriParser(uaNodeset)
-  local parser = {
-    UaNodeset = uaNodeset
-  }
-  setmetatable(parser, {__index = NamespaceUriParser})
-  return parser
-end
 
-
-local NamespacesParser = {
+local NamespacesParser = parserType {
   createParser = function (self, tagname)
     if tagname == "Uri" then
-      return nil, newNamespaceUriParser(self.UaNodeset)
+      return nil, setmetatable({ UaNodeset = self.UaNodeset }, NamespaceUriParser)
     end
   end,
 }
-
-local function newNamespacesParser(uaNodeset)
-  local parser = {
-    UaNodeset = uaNodeset
-  }
-
-  setmetatable(parser, {__index = NamespacesParser})
-  return parser
-end
 
 -------------------------------------------------------------
 -- Definition
 -------------------------------------------------------------
 
-local FieldParser = {
+local FieldParser = parserType {
   attribs = function(self, attribs)
     if attribs.Value then
       if not string.match(attribs.Value, "^%d+$") then
@@ -344,33 +282,13 @@ local FieldParser = {
   end,
 }
 
-local function newFieldParser(nId, model)
-  local parser = {
-    NodeId = nId,
-    Model = model
-  }
-  setmetatable(parser, {__index = FieldParser})
-  return parser
-end
-
-
-local DefinitionParser = {
+local DefinitionParser = parserType {
   createParser = function(self, tagname)
     if tagname == "Field" then
-      return nil, newFieldParser(self.NodeId, self.Model);
+      return nil, setmetatable({ NodeId = self.NodeId, Model = self.Model }, FieldParser)
     end
   end,
 }
-
-local function newDefinitionParser(nId, model)
-  local parser = {
-    NodeId = nId,
-    Model = model,
-  }
-  setmetatable(parser, {__index = DefinitionParser})
-  return parser
-end
-
 
 -------------------------------------------------------------
 -- References
@@ -404,7 +322,7 @@ local function addReference(refs, newRef, nodeRefsMap)
   return true
 end
 
-local ReferenceParser = {
+local ReferenceParser = parserType {
   attribs = function(self, attribs)
     self.RefType = GetDatatype(attribs.ReferenceType, self.Model.Aliases)
     assert(attribs.IsForward == nil or attribs.IsForward == "true" or attribs.IsForward == "false")
@@ -427,33 +345,13 @@ local ReferenceParser = {
   end
 }
 
-local function newReferenceParser(nId, model)
-  local parser = {
-    NodeId = nId,
-    Model = model
-  }
-  setmetatable(parser, {__index = ReferenceParser})
-  return parser
-end
-
-
-local ReferencesParser = {
+local ReferencesParser = parserType {
   createParser = function(self, tagname)
     if tagname == "Reference" then
-      return nil, newReferenceParser(self.NodeId, self.Model);
+      return nil, setmetatable({ NodeId = self.NodeId, Model = self.Model }, ReferenceParser)
     end
   end,
 }
-
-local function newReferencesParser(nId, model)
-  local parser = {
-    NodeId = nId,
-    Model = model,
-  }
-  setmetatable(parser, {__index = ReferencesParser})
-  return parser
-end
-
 
 -------------------------------------------------------------
 -- Value Attribute Parser
@@ -488,7 +386,7 @@ local function PutValue(variant, vartype, val, isArray)
   end
 end
 
-local StringValueParser = {
+local StringValueParser = parserType {
   text = function (self, text)
     self.Text = self.Text and self.Text .. text or text
   end,
@@ -502,15 +400,13 @@ local StringValueParser = {
 }
 
 local function newStringValueParser(value, isarray)
-  local parser = {
+  return setmetatable({
     IsArray = isarray,
     Value = value
-  }
-  setmetatable(parser, {__index = StringValueParser})
-  return parser
+  }, StringValueParser)
 end
 
-local ByteStringValueParser = {
+local ByteStringValueParser = parserType {
   text = function (self, text)
     local str = string.gsub(text,"[%s\t\n\r]", "")
     self.Text = self.Text..str
@@ -521,17 +417,7 @@ local ByteStringValueParser = {
   end,
 }
 
-local function newByteStringValueParser(value, isArray)
-  local parser = {
-    IsArray = isArray,
-    Text = "",
-    Value = value
-  }
-  setmetatable(parser, {__index = ByteStringValueParser})
-  return parser
-end
-
-local NumberValueParser = {
+local NumberValueParser = parserType {
   text = function (self, text)
     self.Text = self.Text and self.Text .. text or text
   end,
@@ -545,17 +431,15 @@ local NumberValueParser = {
 }
 
 local function newNumberValueParser(value, type, isArray, conv)
-  local parser = {
+  return setmetatable({
     Conv = conv,
     IsArray = isArray,
     Type = type,
     Value = value
-  }
-  setmetatable(parser, {__index = NumberValueParser})
-  return parser
+  }, NumberValueParser)
 end
 
-local LocalizedTextValueParser = {
+local LocalizedTextValueParser = parserType {
   createParser = function (self, tagname)
     if tagname == "Text" then
       return nil, newStringValueParser(self.TextValue, false)
@@ -570,18 +454,7 @@ local LocalizedTextValueParser = {
   end,
 }
 
-local function newLocalizedTextValueParser(value, isArray)
-  local parser = {
-    IsArray = isArray,
-    LocaleValue = {},
-    TextValue = {},
-    Value = value
-  }
-  setmetatable(parser, {__index = LocalizedTextValueParser})
-  return parser
-end
-
-local QualifiedNameValueParser = {
+local QualifiedNameValueParser = parserType {
   createParser = function (self, tagname)
     if tagname == "NamespaceIndex" then
       return nil, newNumberValueParser(self.NamespaceIndex, VariantType.UInt16, false, tonumber)
@@ -596,18 +469,7 @@ local QualifiedNameValueParser = {
   end,
 }
 
-local function newQualifiedNameValueParser(value, isArray)
-  local parser = {
-    IsArray = isArray,
-    NamespaceIndex = {},
-    Name = {},
-    Value = value
-  }
-  setmetatable(parser, {__index = QualifiedNameValueParser})
-  return parser
-end
-
-local NodeIdValueParser = {
+local NodeIdValueParser = parserType {
   createParser = function (self, tagname)
     if tagname == "Identifier" then
       return nil, newStringValueParser(self.NodeId, false)
@@ -619,16 +481,6 @@ local NodeIdValueParser = {
     PutValue(self.Value, VariantType.NodeId, self.NodeId.Value, self.IsArray)
   end,
 }
-
-local function newNodeIdValueParser(value, isArray)
-  local parser = {
-    IsArray = isArray,
-    NodeId = {},
-    Value = value
-  }
-  setmetatable(parser, {__index = NodeIdValueParser})
-  return parser
-end
 
 local function touint16(value)
   value = tonumber(value)
@@ -646,50 +498,36 @@ local function touint32(value)
   return value
 end
 
-
 local function newScalarParser(value, tagname, isarray)
   if tagname == "String" then
     return newStringValueParser(value, isarray)
   elseif tagname == "ByteString" then
-    return newByteStringValueParser(value, isarray)
+    return setmetatable({ IsArray = isarray, Text = "", Value = value }, ByteStringValueParser)
   elseif tagname == "DateTime" then
     return newNumberValueParser(value, VariantType.DateTime, isarray, compat.timestamp)
   elseif tagname == "Boolean" then
     return newNumberValueParser(value, VariantType.Boolean, isarray, toboolean)
   elseif tagname == "Guid" then
     return newNumberValueParser(value, VariantType.Guid, isarray, toguid)
-  elseif tagname == "Byte" then
-    return newNumberValueParser(value, VariantType.Byte, isarray, tonumber)
-  elseif tagname == "SByte" then
-    return newNumberValueParser(value, VariantType.SByte, isarray, tonumber)
-  elseif tagname == "Int16" then
-    return newNumberValueParser(value, VariantType.Int16, isarray, tonumber)
   elseif tagname == "UInt16" then
     return newNumberValueParser(value, VariantType.UInt16, isarray, touint16)
   elseif tagname == "UInt32" then
     return newNumberValueParser(value, VariantType.UInt32, isarray, touint32)
-  elseif tagname == "Int32" then
-    return newNumberValueParser(value, VariantType.Int32, isarray, tonumber)
-  elseif tagname == "Int64" then
-    return newNumberValueParser(value, VariantType.Int64, isarray, tonumber)
-  elseif tagname == "UInt64" then
-    return newNumberValueParser(value, VariantType.UInt64, isarray, tonumber)
-  elseif tagname == "Float" then
-    return newNumberValueParser(value, VariantType.Float, isarray, tonumber)
-  elseif tagname == "Double" then
-    return newNumberValueParser(value, VariantType.Double, isarray, tonumber)
+  elseif tagname == "Byte" or tagname == "SByte" or tagname == "Int16" or
+         tagname == "Int32" or tagname == "Int64" or tagname == "UInt64" or
+         tagname == "Float" or tagname == "Double" then
+    return newNumberValueParser(value, VariantType[tagname], isarray, tonumber)
   elseif tagname == "LocalizedText" then
-    return newLocalizedTextValueParser(value, isarray)
+    return setmetatable({
+      IsArray = isarray, LocaleValue = {}, TextValue = {}, Value = value
+    }, LocalizedTextValueParser)
   elseif tagname == "QualifiedName" then
-    return newQualifiedNameValueParser(value, isarray)
+    return setmetatable({
+      IsArray = isarray, NamespaceIndex = {}, Name = {}, Value = value
+    }, QualifiedNameValueParser)
   elseif tagname == "NodeId" then
-    return newNodeIdValueParser(value, isarray)
-  elseif tagname == "ExtensionObject" then
-    value.Type=VariantType.ExtensionObject
-    value.Value = {TypeId="i=0"}
-    return NilParser
-    -- return newNumberValueParser(value, "Double", isarray, tonumber)
-  elseif tagname == "ListOfExtensionObject" then
+    return setmetatable({ IsArray = isarray, NodeId = {}, Value = value }, NodeIdValueParser)
+  elseif tagname == "ExtensionObject" or tagname == "ListOfExtensionObject" then
     value.Type=VariantType.ExtensionObject
     value.Value = {TypeId="i=0"}
     return NilParser
@@ -698,25 +536,16 @@ local function newScalarParser(value, tagname, isarray)
   end
 end
 
-local ListValueParser = {
+local ListValueParser = parserType {
   createParser = function (self, tagname)
     return nil, newScalarParser(self.Value, tagname, true)
   end,
 }
 
-local function newListValueParser(value)
-  local parser = {
-    Value = value
-  }
-  setmetatable(parser, {__index = ListValueParser})
-  return parser
-end
-
-
-local ValueAttributeParser = {
+local ValueAttributeParser = parserType {
   createParser = function (self, tagname)
     if string.find(tagname, "ListOf") == 1 then
-      return nil, newListValueParser(self.Value)
+      return nil, setmetatable({ Value = self.Value }, ListValueParser)
     else
       return nil, newScalarParser(self.Value, tagname)
     end
@@ -726,16 +555,6 @@ end,
     node.Attrs[AttributeId.Value] = self.Value
   end,
 }
-
-local function newValueAttributeParser(nId, model)
-  local parser = {
-    NodeId = nId,
-    Model = model,
-    Value = {}
-  }
-  setmetatable(parser, {__index = ValueAttributeParser})
-  return parser
-end
 
 -------------------------------------------------------------
 -- NodeClass
@@ -756,7 +575,7 @@ local function parseBrowseName(name)
   return {Name = name, ns = ns}
 end
 
-local NodeParser = {
+local NodeParser = parserType {
   createParser = function(self, tagname)
     if tagname == "DisplayName" then
       return nil, newLocalizedTextAttributeParser(self.NodeId, self.Model, AttributeId.DisplayName)
@@ -765,11 +584,11 @@ local NodeParser = {
     elseif tagname == "Description" then
       return nil, newLocalizedTextAttributeParser(self.NodeId, self.Model, AttributeId.Description)
     elseif tagname == "References" then
-      return nil, newReferencesParser(self.NodeId, self.Model);
+      return nil, setmetatable({ NodeId = self.NodeId, Model = self.Model }, ReferencesParser)
     elseif tagname == "Value" then
-      return nil, newValueAttributeParser(self.NodeId, self.Model);
+      return nil, setmetatable({ NodeId = self.NodeId, Model = self.Model, Value = {} }, ValueAttributeParser)
     elseif tagname == "Definition" then
-      return nil, newDefinitionParser(self.NodeId, self.Model);
+      return nil, setmetatable({ NodeId = self.NodeId, Model = self.Model }, DefinitionParser)
     end
   end,
 
@@ -789,27 +608,11 @@ local NodeParser = {
     if attribs.IsAbstract then
       isAbstract = attribs.IsAbstract == "true" or false
     end
-    if self.NodeClass == NodeClass.ObjectType then
+    if self.NodeClass == NodeClass.ObjectType or self.NodeClass == NodeClass.DataType or
+       self.NodeClass == NodeClass.VariableType then
       node.Attrs[AttributeId.IsAbstract] = isAbstract
-    elseif self.NodeClass == NodeClass.DataType then
-      node.Attrs[AttributeId.IsAbstract] = isAbstract
-    elseif self.NodeClass == NodeClass.VariableType then
-      node.Attrs[AttributeId.IsAbstract] = isAbstract
-      node.Attrs[AttributeId.Rank] = tonumber(attribs.ValueRank)
-      node.Attrs[AttributeId.DataType] = GetDatatype(attribs.DataType, self.Model.Aliases)
-      if attribs.ArrayDimensions then
-        local dimensions = {}
-        string.gsub(attribs.ArrayDimensions, '[^,]+', function(x) tins(dimensions, tonumber(x)) end)
-        node.Attrs[AttributeId.ArrayDimensions] = dimensions
-      end
-      node.Attrs[AttributeId.AccessLevel] = 0
-      node.Attrs[AttributeId.UserAccessLevel] = 0
-      node.Attrs[AttributeId.Historizing] = false
-      if attribs.MinimumSamplingInterval then
-        node.Attrs[AttributeId.MinimumSamplingInterval] = tonumber(attribs.MinimumSamplingInterval)
-      end
-
-    elseif self.NodeClass == NodeClass.Variable then
+    end
+    if self.NodeClass == NodeClass.VariableType or self.NodeClass == NodeClass.Variable then
       node.Attrs[AttributeId.Rank] = tonumber(attribs.ValueRank)
       node.Attrs[AttributeId.DataType] = GetDatatype(attribs.DataType, self.Model.Aliases)
       if attribs.ArrayDimensions then
@@ -844,52 +647,31 @@ local NodeParser = {
 
 local function newNodeParser(model, nodeClass)
   assert(model)
-  local parser = {
+  return setmetatable({
     NodeClass = nodeClass,
     Model = model
-  }
-  setmetatable(parser, {__index = NodeParser})
-  return parser
+  }, NodeParser)
 end
-
 
 -------------------------------------------------------------
 -- UANodeSet
 -------------------------------------------------------------
 
-local UANodeSetParser = {
+local UANodeSetParser = parserType {
   createParser = function(self, tagname)
     if tagname == "Models" then
-      return nil, newModelsParser(self.UANodeset.Models);
+      return nil, setmetatable({ Models = self.UANodeset.Models }, ModelsParser)
     elseif tagname == "NamespaceUris" then
-      return nil, newNamespacesParser(self.UANodeset);
+      return nil, setmetatable({ UaNodeset = self.UANodeset }, NamespacesParser)
     elseif tagname == "Aliases" then
-      return nil, newAliasesParser(self.UANodeset)
-    elseif tagname == "UAObject" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.Object)
-    elseif tagname == "UAObjectType" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.ObjectType)
-    elseif tagname == "UADataType" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.DataType)
-    elseif tagname == "UAVariableType" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.VariableType)
-    elseif tagname == "UAVariable" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.Variable)
-    elseif tagname == "UAReferenceType" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.ReferenceType)
-    elseif tagname == "UAMethod" then
-      return nil, newNodeParser(self.UANodeset, NodeClass.Method)
+      return nil, setmetatable({ model = self.UANodeset }, AliasesParser)
+    elseif tagname == "UAObject" or tagname == "UAObjectType" or
+           tagname == "UADataType" or tagname == "UAVariableType" or
+           tagname == "UAVariable" or tagname == "UAReferenceType" or tagname == "UAMethod" then
+      return nil, newNodeParser(self.UANodeset, NodeClass[tagname:sub(3)])
     end
   end
 }
-
-local function newUANodeSetParser(UANodeset)
-  local parser = {
-    UANodeset = UANodeset
-  }
-  setmetatable(parser, {__index = UANodeSetParser})
-  return parser
-end
 
 -------------------------------------------------------------
 -- XML Handler
@@ -901,7 +683,7 @@ xmlHandler.START_ELEMENT = function (context, tagname, attribs)
     if context.len ~= 0 then
       return "ERROR"
     end
-    pushParser(context, tagname, newUANodeSetParser(context.UANodeSet))
+    pushParser(context, tagname, setmetatable({ UANodeset = context.UANodeSet }, UANodeSetParser))
   else
     local curParser = context.parsers[context.len]
     local err, nextParser
@@ -949,7 +731,6 @@ xmlHandler.END_ELEMENT = function(context,tagname)
     return nil, context.UANodeSet
   end
 end
-
 
 xmlHandler.TEXT = function(context, text)
   local len = context.len

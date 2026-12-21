@@ -67,25 +67,7 @@ if exist "..\..\..\LPeg" (
    echo ..\..\..\LPeg not found; Not Including LPeg
 )
 
-if /i "%MinifyMakoZip%"=="yes" (
-   set "userResponse=y"
-) else if /i "%MinifyMakoZip%"=="no" (
-   set "userResponse=n"
-) else (
-   set /p "userResponse=Do you want to minify the JS and CSS files (requires Node and npm) (y/n)? "
-)
-if /i "%userResponse%"=="y" (
-   where /q npm
-    if ERRORLEVEL 1 (
-        echo npm not found in the path. Skipping minification.
-    ) else (
-      call npm install --silent
-      call npm run minify-mako
-    )
-)
-
-echo Creating the zip file
-call "%~dp0resource-zip.cmd" "../mako.zip" no || goto BuildFailed
+call "%~dp0resource-zip.cmd" "../mako.zip" no mako || goto BuildFailed
 cd ..
 echo Created %~dp0mako.zip
 popd

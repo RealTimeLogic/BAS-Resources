@@ -1,25 +1,43 @@
-# ACME Client Architecture
+# ACME client architecture
 
-This client obtains, installs, and renews Transport Layer Security (TLS) certificates using the Automatic Certificate Management Environment (ACME) protocol. Mako Server and Xedge supply configuration, writable storage, and host lifecycle hooks. The shared Lua implementation manages certificate issuance and renewal.
+Mako Server and Xedge can renew a device's Transport Layer Security
+(TLS) certificate without a technician visiting the site. Both use the
+same Lua client for the Automatic Certificate Management Environment
+(ACME) protocol.
 
-This specification defines the six-module implementation in `src/core/.lua/acme`, its control flow, persistent state, and lifecycle responsibilities. See the BAS ACME reference for public contracts and [HTTP trust configuration](acme-http.md) for private CA imports.
+| If you want to | Start here |
+| --- | --- |
+| Set up certificates on a server | [Mako Server settings and examples](https://realtimelogic.com/ba/doc/en/Mako.html#opacme) |
+| Set up certificates from a browser | [Xedge certificate settings](https://realtimelogic.com/ba/doc/en/Xedge.html#cert) |
+| Add certificate management to your own Barracuda App Server (BAS) application | [Choose an ACME example](https://realtimelogic.com/ba/doc/en/lua/acme.html#examples) |
 
-See also [ACME Token Generator Design](acme-tokengen.md)
+<a id="source-references"></a>
 
 ## Module responsibilities
 
-| Module | Responsibility |
+To trace a renewal through the source, start in `runtime.lua`. For the
+public interfaces, see the [module guide](https://realtimelogic.com/ba/doc/en/lua/acme.html#modules).
+The four public modules and two private helpers live in
+[`src/core/.lua/acme`](../src/core/.lua/acme/).
+
+| File | What to look for |
 | --- | --- |
-| [http.lua](../src/core/.lua/acme/http.lua) | Shared HTTP factory and certificate-store selection. Supplies the same trust defaults to ACME, SharkTrust requests and reverse connections; explicit connection contexts override the default. |
-| [runtime.lua](../src/core/.lua/acme/runtime.lua) | Composes the client through `create()`. Also contains the certificate manager exposed by `createManager()`: configuration, stored service profiles, certificate installation, renewal dates, timers, retries, and service switching. The runtime owns startup retry; the manager owns scheduled renewal retry. |
-| [engine.lua](../src/core/.lua/acme/engine.lua) | Executes ACME transactions: directory discovery, account registration, signed requests, orders, challenge validation, certificate requests/downloads, revocation, and ACME Renewal Information (ARI). Serializes certificate jobs and manages software or Trusted Platform Module (TPM) keys. Contains the HTTP-01 challenge adapter. |
-| [dns.lua](../src/core/.lua/acme/dns.lua) | Contains three related components. `createClient()` implements authenticated SharkTrust portal operations and optional reverse connections. `createSharkTrust()` adds persisted registration and automatic DNS-01 challenge handling. `createManual()` waits for an operator to publish a DNS record. `identity()` obtains the portal identity/proof configuration. |
-| [_util.lua](../src/core/.lua/acme/_util.lua) | Private shared functions for trusted HTTP requests, error classification, protected callback invocation, service identity, table copying, and JSON file replacement/recovery. It reports transport errors; it does not schedule retries itself. |
-| [_server.lua](../src/core/.lua/acme/_server.lua) | Private default certificate installer. Converts certificate/key records into SharkSSL certificates, builds a server TLS context, and updates existing IPv4/IPv6 HTTPS listeners. Resolves named TPM keys before installation. Custom hosts can supply their own installer. |
+| [`runtime.lua`](../src/core/.lua/acme/runtime.lua) | `create()` sets up the runtime, which handles startup and retries. Its manager takes care of saved profiles, installation and renewal. Use `createManager()` for the manager alone. |
+| [`engine.lua`](../src/core/.lua/acme/engine.lua) | Account setup, signed orders, certificate requests, revocation, renewal information and HTTP-01 validation. |
+| [`dns.lua`](../src/core/.lua/acme/dns.lua) | SharkTrust registration, reverse connections and automatic or manual validation through the Domain Name System (DNS). See [how the device proves its identity](acme-tokengen.md). |
+| [`http.lua`](../src/core/.lua/acme/http.lua) | Outgoing requests, connection errors and [trust settings for a private certificate authority](https://realtimelogic.com/ba/doc/en/lua/acme.html#import-a-private-ca). |
+| [`_util.lua`](../src/core/.lua/acme/_util.lua) | Shared key, identity, error and callback helpers. |
+| [`_server.lua`](../src/core/.lua/acme/_server.lua) | Builds a SharkSSL server context and updates the existing HTTPS listeners. You can [supply your own installer](https://realtimelogic.com/ba/doc/en/lua/acme.html#installer_callback). |
 
-## Module Interactions
+## Module interactions
 
-Arrows indicate calls or dependency use. The two objects inside `runtime.lua` have different lifecycle responsibilities.
+The host supplies the settings and writable storage. This lets the client
+reuse its registration and certificates after a restart. The engine calls
+[the selected challenge adapter](https://realtimelogic.com/ba/doc/en/lua/acme.html#engine_challenge)
+to prove that you control the domain and remove the temporary proof afterward.
+
+<details>
+<summary>See how the six Lua modules work together</summary>
 
 ```mermaid
 flowchart TD
@@ -31,34 +49,40 @@ flowchart TD
     Engine --> Challenge["Selected challenge adapter"]
     Challenge --> HTTP01["HTTP-01: engine.lua"]
     Challenge --> DNS
-    DNS --> Portal["SharkTrust portal"]
+    DNS --> HTTP["http.lua"]
     DNS --> Operator["Manual DNS operator"]
-    Engine --> CA["ACME certificate authority"]
+    Engine --> HTTP
     Installer --> TLS["BAS HTTPS listeners"]
     Manager --> Util["_util.lua"]
     Runtime --> Util
     DNS --> Util
     Engine --> Util
-    Util --> Storage["Writable JSON state"]
-    Util --> Transport["httpc: trusted HTTPS"]
+    Runtime --> Storage["Writable JSON state"]
+    Manager --> Storage
+    HTTP --> Util
+    HTTP --> Transport["httpc: trusted HTTPS"]
+    Transport --> Portal["SharkTrust portal"]
+    Transport --> CA["ACME certificate authority"]
 ```
 
-The engine knows the narrow challenge interface: a type plus `present()` and `cleanup()` callbacks. It does not need to know whether a DNS record is installed through SharkTrust or by a person. HTTP-01 temporarily serves the challenge token under `/.well-known/acme-challenge/`.
-
-Each configured domain has its own certificate record and issuance job. This code creates a single-domain order for each job, rather than combining the configured domains into one multi-domain order. In the normal SharkTrust runtime path, the portal-assigned name becomes the manager's domain list.
+</details>
 
 ## Startup and saved state
 
-Mako's startup adapter requires `ba.createmdns` for named SharkCA configurations.
-On registration event 13, it creates a responder using the assigned `.local`
-name without the suffix. Repeated notifications reuse the responder; a changed
-assignment replaces it. Mako closes it on shutdown. IP-only SharkCA and public-CA
-configurations do not create a responder. This ownership stays in `src/mako/.config`;
-the shared ACME runtime does not depend on mDNS. Local setup failures are logged.
+[Mako](../src/mako/.config) and [Xedge](../src/xedge/.lua/xedge.lua) load the
+protocol and storage code when they need it. In a custom host,
+[`Runtime.create()`](https://realtimelogic.com/ba/doc/en/lua/acme.html#runtime_create)
+sets up the client. Call [`runtime:start()`](https://realtimelogic.com/ba/doc/en/lua/acme.html#runtime_start)
+once storage, networking, name resolution and the clock are ready.
+The client needs the correct time to check certificate validity.
 
-`Runtime.create()` constructs the engine, selected challenge adapter, and manager. It does not start certificate work. `runtime:start()` activates the startup flow.
+With SharkTrust, the client registers the device or confirms its saved
+registration. It gets the device's local address from the connection
+to the portal. The manager installs saved certificates first, replaces
+missing or expired ones and schedules the next renewal.
 
-Without SharkTrust, the runtime configures and loads the manager directly. With SharkTrust, it first loads the device registration, enrolls if necessary, or confirms the saved registration. Confirmation also refreshes the device's local IP address, obtained from a connection to the portal, not the browser connection. An optional reverse connection is configured before manager startup.
+<details>
+<summary>Follow startup for HTTP-01 or DNS-01 with and without SharkTrust</summary>
 
 ```mermaid
 flowchart TD
@@ -85,56 +109,46 @@ flowchart TD
     R --> C
 ```
 
-The diagram shows the main successful paths and registration recovery. Other failures return through `startAttempt()`'s `done()` callback, which schedules another attempt while the runtime remains open. Error classification selects the retry delay; see [Life Cycle Management](#life-cycle-management).
+</details>
 
-The manager loads and installs a saved active profile before preparing replacements. Valid certificates can be reused. Certificates whose renewal date has arrived but which have not expired are picked up by the scheduler after startup. A different ACME directory uses a separate profile and requires an explicit rebuild through the service-switching path.
+### Where the client saves your settings
 
-Default state is stored beneath the selected writable I/O root:
-
-| Path | Contents |
+| Default path | What it holds |
 | --- | --- |
-| `acme/active.json` | Identifies the active service profile and ACME directory. |
-| `acme/services/<serviceId>.json` | Account, certificate records, keys or TPM descriptors, and renewal metadata. The service ID is a hash of the ACME directory URL, separating production and staging profiles. |
-| `acme/sharktrust.json` | Default registration store: portal identity, assigned name, device identifier, and credential. A supplied store can replace this; Xedge uses its configuration store. |
+| `acme/active.json` | The selected service and its ACME directory address. |
+| `acme/services/<serviceId>.json` | The account, certificates, keys or key references and renewal dates. A hash of the directory address keeps staging and production profiles separate. |
+| `acme/sharktrust.json` | Mako's device registration and account recovery data. Xedge uses its encrypted configuration store instead. |
 
-`_util.writeJson()` writes a temporary file and replaces the main file using a backup. `_util.readJson()` can recover from that backup. This is file replacement/recovery logic, not a database transaction across all state files and listener updates.
+`writeJson()` writes a temporary copy before replacing each file. If
+the main file is missing or corrupt, `readJson()` tries the backup.
+Keep this storage private.
+See [persistent state and upgrades](https://realtimelogic.com/ba/doc/en/lua/acme.html#storage)
+before moving a device to a new installation.
 
-Software keys are stored with the profile. TPM descriptors retain a key name
-and creation options, not private-key material. softTPM can recreate its key
-from the original secrets, name, and options. PSA instead locates a randomly
-generated persistent key in the provider; the descriptor cannot recover an
-erased key. The engine currently calls `createkey` when restoring a descriptor
-whose key is absent. With PSA, this can create a different identity, requiring
-explicit recovery or re-enrollment rather than transparent account restoration.
-Retain provider storage together with profiles and registration state.
-
-New accounts and elliptic curve certificates default to P-384. The client
-uses a separate key for each purpose. See [why BAS uses two keys](https://realtimelogic.com/ba/doc/en/lua/acme.html#account-and-certificate-keys).
-The client signs with ES384 for P-384 accounts and ES256 for existing
-P-256 accounts. It uses SHA-256 for the ACME key thumbprint on either curve.
-Update SharkCA before deploying clients that create P-384 accounts.
-
-Certificate keys support ECC, or software RSA when
-the native PEM key APIs are enabled. PSA builds must use ECC (P-256 or P-384).
-Existing certificate keys are reused on renewal. See the
-[TPM integration guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html#psa-persistence).
-
-Standalone Xedge stores registration and settings in AES-GCM-encrypted
-`xcfg.bin`. Its configuration key remains global by design: softTPM uses
-`SHA256(gpkey)`, while PSA uses
-`SHA256(ba.tpm.globalkey("xedge.config",64))`. Sharing the file between PSA
-devices requires the same OEM-provisioned global root value and matching
-derivation settings. Provisioning two independent device-specific roots keeps
-the same Lua code but makes configuration device-specific. An OEM can also
-choose `uniquekey`; Xedge hosted in Mako already uses that policy. Switching
-backends or moving from the older PSA PBKDF2 profile to SP 800-108 requires
-configuration migration or reset; there is no
-software-decryption fallback. A copied configuration does not transfer PSA
-signing keys.
+To restore a key, a software Trusted Platform Module (TPM) needs the
+original secrets, name and options. With Platform Security Architecture
+(PSA) Crypto, preserve the provider's keys too. A saved name alone
+can't restore a deleted key. See [keeping keys across restarts](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html#psa-persistence)
+and [Xedge configuration encryption](https://realtimelogic.com/ba/doc/en/Xedge.html#config-encryption).
 
 ## Issuing or renewing a certificate
 
-The manager's `issue()` calls `engine:certificate()`. The engine returns a job handle, queues the job if another certificate job is active, and reports completion through a callback. Accepting a job does not mean a certificate has been obtained.
+The manager calls `engine:certificate()` and gets a [job handle](https://realtimelogic.com/ba/doc/en/lua/acme.html#engine_job)
+right away. The engine processes jobs one at a time and reports the
+result through a callback. With HTTP-01 or DNS-01, each domain gets its
+[own certificate](https://realtimelogic.com/ba/doc/en/lua/acme.html#limits).
+
+How can the certificate authority (CA) verify that you control the domain?
+
+- [HTTP-01](https://realtimelogic.com/ba/doc/en/lua/acme.html#http-example) works when the CA can reach the device on port 80 to read a temporary proof.
+- [Automatic DNS-01](https://realtimelogic.com/ba/doc/en/lua/acme.html#dns-example) works behind a firewall without opening an inbound port. SharkTrust publishes a text record and the client waits 30 seconds by default for the change to spread.
+- [Manual DNS-01](https://realtimelogic.com/ba/doc/en/lua/acme.html#dns_manual) lets you use your own DNS provider. Publish the record yourself and call `continue()` when it's available.
+
+The sequence below shows where the engine creates a certificate
+signing request (CSR) and checks for ACME Renewal Information (ARI).
+
+<details>
+<summary>Trace an order from the first request through installation</summary>
 
 ```mermaid
 sequenceDiagram
@@ -166,35 +180,40 @@ sequenceDiagram
     M->>M: Schedule next check
 ```
 
-A Certificate Signing Request (CSR) binds the requested name to the certificate key. ACME requests are signed with the account key and a server nonce. The engine retries a bad nonce once within the signed request. If an order reports that the account no longer exists, it registers again and retries that order once.
-
-The low-level engine also accepts an optional `request.identifiers` array of `{type="dns"|"ip", value=string}` tables and generates matching typed CSR SANs. Without it, the existing single-DNS-name behavior is unchanged. It visits every authorization; already-valid authorizations skip the challenge exchange. `request.domain` remains the stable key/job label when explicit identifiers are supplied.
-
-`engine:prepareAccount(account)` creates a P-384 account key or restores the existing P-384 or P-256 account key in the caller's table and returns its public JWK thumbprint synchronously. A custom integration must save that table before enrollment; the method performs no networking or persistence.
+</details>
 
 ## SharkCA private enrollment
 
-SharkTrust Private CA issues private ECC certificates for a device's `.local` name, local IPv4 address, or both. It uses the existing enrollment proof and standard ACME account signatures without publishing DNS records. Mako selects it with `acme.sharkca`; direct runtime callers use `config.sharkca`. Neither email nor terms acceptance is used or sent. The Mako and Lua ACME references in BAS document the configuration.
+SharkCA can issue one certificate for a device's `.local` name, its
+local IPv4 address or both, without publishing a public DNS record.
+Choose [Mako's SharkCA settings](https://realtimelogic.com/ba/doc/en/Mako.html#opsharkca),
+[Xedge's Use SharkCA option](https://realtimelogic.com/ba/doc/en/Xedge.html#sharkca)
+or the [Lua configuration](https://realtimelogic.com/ba/doc/en/lua/acme.html#sharkca_configuration).
 
-The runtime derives the ACME directory from the selected portal, persists a distinct account key, and verifies `sharkca-v1` capabilities before enrolling or resuming. Registration binds the account thumbprint and directory to the permitted identifiers. Returned profile, account association and identifiers are checked before persistence/issuance. The engine requires already-valid authorizations covering exactly those identifiers; it does not fall back to DNS or HTTP challenges. Missing explicit credentials use the compiled identity, with an optional portal-address override.
+If the device moves to a new address, the manager queues a replacement
+for its `$device` certificate. The old certificate stays installed while
+the client retries, but it won't cover the new address. If the portal
+didn't confirm the [address update](https://realtimelogic.com/ba/doc/en/lua/acme.html#runtime_setipaddress),
+your application must retry that update.
 
-The manager uses one stable `$device` record and its saved key for named and IP-only certificates. `setIpAddress()` and `isRegistered()` persist the portal's current identifiers and queue replacement when they change. Manager jobs remain serialized; a result whose identifiers were superseded cannot replace the current record. Queued updates resume after the active operation completes. Replacement failures retain the installed certificate and schedule retry. The host must retry a portal update rejected as busy or failed before acknowledgement. An old IP certificate does not validate a new address.
-
-Mako's optional `caFile` imports PEM roots from home I/O through `acme/http.setCertStore()`. Omission retains normal bundled trust, suitable for a portal with a publicly trusted HTTPS certificate. Supplied roots replace shared ACME trust. This trust setting is independent of the private root that browsers need for device certificates. Xedge's Use SharkCA option is exposed only when ba.createmdns is present. The administrator selects the mode independently of embedded or custom credentials. Its optional PEM root is saved in Xedge configuration and passed as a per-runtime HTTP context, without changing global ACME trust or other HTTP clients. Xedge owns its named registration's mDNS responder and closes it when reconfiguring or unloading; IP-only registration does not create one.
-
-Certificate jobs use coroutines so challenge adapters can complete asynchronously. The automatic DNS adapter sets the TXT record through the portal, waits for its propagation delay (30 seconds by default), then completes `present()`. The manual adapter waits until the operator calls `continue()`; there is no automatic publication or deadline for that wait.
-
-The engine cleans up challenges after validation and on failure/cancellation paths. An individual job can fail. The manager or runtime, rather than the engine's job queue, decides whether to attempt issuance again later.
+For a named device, the host uses multicast DNS (mDNS) to answer local
+name lookups. Mako creates the responder on [registration event 13](https://realtimelogic.com/ba/doc/en/lua/acme.html#notifications).
+Xedge shows **Use SharkCA** when the host provides `ba.createmdns`.
 
 ## Renewal scheduling
 
-When ARI provides a suggested window ending no later than certificate expiration, the manager chooses a random renewal time within it. The saved selection stays unchanged across checks and restarts until the CA changes the window. A selected time in the past is due immediately. Another ARI check uses the server's retry interval, clamped to 60 seconds through one day.
+If the CA suggests a renewal window that ends by the expiration date,
+the manager picks a time within it and saves it across restarts until
+the window changes. Otherwise it uses the [certificate lifetime](#short-lived-certificate-renewal)
+to pick a date.
 
-Without usable ARI, the manager calculates a lifetime-aware fallback with a small random offset, as described below. It saves that fallback once per certificate. An ARI failure selects the earlier of the existing renewal time and the fallback, then schedules another ARI check six hours later. Expired certificates, or certificates whose expiry cannot be determined, are due immediately and are not sent to ARI.
+One timer tracks the active profile. The manager processes due renewals
+before checking for new windows. If one renewal fails, the manager
+continues with the other domains. The existing certificate stays in
+place, although clients may reject it after it expires.
 
-The certificate record retains optional numeric `fallbackAt`, `windowStart` and `windowEnd` fields in Unix seconds. Older records acquire these fields when needed; no state version change is required. Replacement certificates start with new scheduling metadata.
-
-One timer covers the active profile. It selects the earliest renewal, expiration or ARI check unless a retry delay is already pending. Long delays are split by capping the timer duration and checking the due dates again when it fires. Each scheduled pass processes due renewals before background ARI refreshes; a failed domain does not prevent another due domain from proceeding.
+<details>
+<summary>See how the manager schedules its next check</summary>
 
 ```mermaid
 flowchart TD
@@ -217,102 +236,66 @@ flowchart TD
     S -->|A date exists and manager is started| T
 ```
 
-The last installed certificate set remains in service while an issuance attempt fails. The default installer does not replace it with a self-signed default merely because the managed certificate has expired or because the record list is empty. Successful replacement records are converted into a new TLS context before listeners are updated. Serving an existing certificate does not guarantee that it is still valid or trusted by clients.
+</details>
 
-## Life Cycle Management
+## Life cycle management
 
-The runtime retries reported operational failures without an attempt limit while it remains open. Error classification determines the delay between attempts. Successful certificate issuance requires valid configuration, writable storage, and completion of the required network and callback operations.
+If the network drops during startup, the runtime retries while it stays
+open, so the device can recover without a reboot.
+Check `retryPending` in [`runtime:status()`](https://realtimelogic.com/ba/doc/en/lua/acme.html#runtime_status)
+to see whether another attempt is scheduled.
+
+| What happened | When the client tries again |
+| --- | --- |
+| Temporary, retryable startup or renewal error | After 30 seconds, doubling the delay up to five minutes. |
+| Other startup error, including a name already in use | After one hour. |
+| Other scheduled renewal error | After six hours. |
+| Your renewal policy deferred a certificate | After one hour. |
 
 ### Startup and enrollment recovery
 
-The runtime schedules another startup attempt after every reported
-failure while it remains open. Temporary, retryable failures use exponential
-backoff from 30 seconds to five minutes. Other failures, including an occupied
-exact name, retry once per hour. There is no attempt limit. The initial callback
-reports the failed attempt; `retryPending` shows that recovery remains
-scheduled. Xedge uses that flag when reporting pending activation.
+Before deployment, check that the SharkTrustX portal supports
+[enrollment recovery](https://realtimelogic.com/ba/doc/en/lua/acme.html#sharktrust_enrollment).
+The client saves a credential before it registers. If the reply gets
+lost, it reuses that credential to recover the same registration.
 
-The DNS adapter saves a pending credential and registration request before
-contacting SharkTrustX. On retry or restart, it reuses that credential. The
-portal looks up the credential hash under its enrollment lock before allocating
-a name. A match in the authenticated zone returns the existing registration;
-otherwise it creates the device. The client verifies the returned credential
-and saves completed registration. The portal stores only the credential hash; the client retains the credential in its registration store.
+If a factory reset removes the credential, a request for the same
+name can return `name_unavailable`. The original registration stays
+intact. Ask the portal administrator to check who owns the name.
 
-Reusing the saved credential recovers a lost enrollment response without allocating duplicate devices.
-The portal must support credential-based recovery before the client is deployed. The lower-level client also supports
-legacy enrollment without a supplied credential, for which a lost write/read
-response remains `enrollment_state_unknown` with `retryable=false`.
+### Lifecycle boundaries
 
-If storage is formatted, corrupted beyond recovery, or removed by a factory
-reset, a client may no longer possess its old credential. A new credential
-requesting an occupied exact name receives `name_unavailable`. It retries hourly;
-the old registration is never overwritten automatically. Each authenticated
-exact-name conflict triggers an immediate email attempt to the portal's
-configured log recipient. The email includes requested and registered device
-metadata, reported local IP, and observed peer IP. Same-credential recovery is
-not a conflict. Credentials, request proofs, and zone secrets are excluded.
-An administrator can investigate and resolve the name conflict. Email delivery
-depends on the configured SMTP service; delivery failure is logged.
-
-Scheduled renewal uses these retry intervals: 30 seconds increasing
-to five minutes for temporary, retryable errors; six hours for other reported
-errors; one hour when renewal policy defers issuance. A failed domain does not
-end the scheduled pass: other due domains are processed before installation
-and rescheduling. ARI failure uses expiry-based renewal only when it is earlier
-than the already selected time.
-
-### Lifecycle Boundaries
-
-Persistent retry means retrying completed failures. It does not guarantee a
-certificate regardless of configuration, policy, or an operation that never
-completes:
-
-- Explicit stop/close and process exit stop the relevant work.
-- Incorrect settings, lost credentials, or unreadable storage may require
-  operator correction even though startup continues retrying.
-- Manual DNS waits for the operator's `continue()` call.
-- A challenge adapter or installer that never calls its completion callback can
-  leave work pending. There is no general callback watchdog.
-- The engine's default 600-second polling budget counts polling sleep intervals,
-  not the entire issuance job or its HTTP/callback waits.
-- Scheduling requires a retry date or certificate renewal/ARI date. It is not
-  an unconditional scan of all configured names.
-
-## Source References
-
-- [runtime.lua](../src/core/.lua/acme/runtime.lua): `create()`, `createManager()`, `startAttempt()`, `prepare()`, `issue()`, `refreshRenewal()`, `scheduleTimer()`, `scheduledCheck()`.
-- [engine.lua](../src/core/.lua/acme/engine.lua): `certificateMain()`, `certificateFlow()`, `waitFor()`, `poll()`, `session:signed()`, `finishJob()`.
-- [dns.lua](../src/core/.lua/acme/dns.lua): `enrollmentError()`, `networkAddress()`, registration persistence, `present()`, and the manual adapter.
-- [_util.lua](../src/core/.lua/acme/_util.lua): `transportError()`, HTTP request lifecycle, and JSON persistence.
-- [_server.lua](../src/core/.lua/acme/_server.lua): certificate conversion and listener replacement.
-- [Mako startup](../src/mako/.config) and [Xedge lifecycle](../src/xedge/.lua/xedge.lua): runtime construction, startup, and shutdown.
-- [Integration architecture guide](../doc/acme-client-architecture.md): additional packaging and integration context.
+Retries start after an operation reports a failure. A manual challenge
+or a callback that hasn't finished can keep the operation waiting.
+A custom installer or challenge adapter must call its completion
+callback. Follow the [application lifecycle guide](https://realtimelogic.com/ba/doc/en/lua/acme.html#lifecycle)
+to close the runtime when the application stops.
 
 ## Certificate lifetime and account recovery
 
 ### Short-lived certificate renewal
 
-When server renewal information is unavailable, the fallback lead time is the
-smaller of the configured `fallbackRenewBefore` (22 days by default) and one
-third of the certificate validity period. Random variation uses the capped
-lead time and is selected once. The saved fallback uses the original
-certificate validity dates and stays stable across checks and restarts.
-A six-day certificate renews at roughly
-four days; a 90-day certificate retains the ordinary 22-day lead time.
+Without a usable renewal window, the manager renews about one third
+of a certificate's lifetime before it expires, up to the configured
+lead time (22 days by default). For example, a six-day certificate is
+due around day four. A 90-day certificate is due around day 68.
+
+The manager saves a small random adjustment once per certificate.
+If a renewal information request fails, it keeps the earlier of the
+saved date and the fallback date and checks again in six hours.
+See [renewal settings](https://realtimelogic.com/ba/doc/en/lua/acme.html#manager_configure)
+and [certificate records](https://realtimelogic.com/ba/doc/en/lua/acme.html#certificate_record).
 
 ### Account recovery after certificate-cache deletion
 
-SharkTrustX and SharkCA use the same registration-store wrapper in the shared
-runtime. It retains account keys or TPM descriptors by service ID before
-contacting the portal. The DNS adapter still owns device-registration updates;
-the wrapper carries the accounts table through those writes. Public staging
-and production identities remain separate. Xedge's existing store callbacks
-persist the complete state in encrypted `xcfg.bin`; Mako's default store uses
-`acme/sharktrust.json`. No new Xedge-specific persistence branch is required.
+New accounts and elliptic curve certificates default to P-384. The client
+uses a separate key for each purpose. See [why BAS uses two keys](https://realtimelogic.com/ba/doc/en/lua/acme.html#account-and-certificate-keys).
+The client signs with ES384 for P-384 accounts and ES256 for existing
+P-256 accounts. It uses SHA-256 for the ACME key thumbprint on either curve.
+Update SharkCA before deploying clients that create P-384 accounts.
 
-An existing service profile supplies the identity on the first updated startup.
-Subsequent deletion of that profile restores its account key from registration
-storage, then obtains a new certificate. The portal's account-binding check is
-unchanged. An account descriptor lost before this migration still requires
-separate recovery. Keep the registration store when clearing certificate state.
+Keep the [registration store](https://realtimelogic.com/ba/doc/en/lua/acme.html#dns-store)
+when clearing a certificate cache. SharkTrustX and SharkCA save the
+account key or its TPM reference there for each service. If the service
+profile is missing, the runtime can use that saved identity to request
+a new certificate. It still needs access to the original key.

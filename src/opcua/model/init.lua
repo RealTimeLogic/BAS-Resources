@@ -3,8 +3,8 @@ local trace = require("opcua.trace")
 local traceI = trace.inf
 local fmt = string.format
 
-local PACKED_MAGIC = "UAPB"
-local READ_SIZE = 4096
+local PACKED_MAGIC <const> = "UAPB"
+local READ_SIZE <const> = 4096
 
 local Model <const> = {}
 

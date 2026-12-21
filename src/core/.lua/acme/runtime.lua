@@ -3,6 +3,40 @@ local M={}
 local U=require"acme/_util"
 local errorTable,copy,safeCallback,resolveService,reject=U.err,U.copy,U.callback,U.resolveService,U.reject
 local problem,callback=errorTable,safeCallback
+
+-- A corrupt main file can recover from the last complete replacement.
+local function readJson(io,path)
+   local function read(name)
+      local fp=io:open(name,"r")
+      if not fp then return end
+      local raw=fp:read"a"
+      fp:close()
+      if raw then return ba.json.decode(raw) end
+   end
+   return read(path) or read(path..".bak"),io:stat(path) or io:stat(path..".bak")
+end
+
+local function writeJson(io,path,value)
+   local temp,backup=path..".tmp",path..".bak"
+   local fp,message=io:open(temp,"w")
+   if not fp then return nil,errorTable("storage_write_failed",tostring(message)) end
+   local ok
+   ok,message=fp:write(ba.json.encode(value))
+   fp:flush()
+   fp:close()
+   if ok == nil then io:remove(temp) return nil,errorTable("storage_write_failed",tostring(message)) end
+   if io:stat(backup) then io:remove(backup) end
+   if io:stat(path) and not io:rename(path,backup) then
+      io:remove(temp) return nil,errorTable"storage_write_failed"
+   end
+   if not io:rename(temp,path) then
+      if io:stat(backup) then io:rename(backup,path) end
+      return nil,errorTable"storage_write_failed"
+   end
+   if io:stat(backup) then io:remove(backup) end
+   return true
+end
+
 local function identifiersKey(ids)
    local values={}
    for _,id in ipairs(ids or {}) do values[#values+1]=id.type..":"..id.value end
@@ -14,12 +48,12 @@ local function fileStore(io,base)
    local path=base.."/sharktrust.json"
    return {
       load=function(cb)
-         local value,exists=U.readJson(io,path)
+         local value,exists=readJson(io,path)
          cb(value,exists and not value and problem"invalid_saved_state" or nil)
       end,
       save=function(value,cb)
          if not io:stat(base) and not io:mkdir(base) then cb(nil,problem"storage_write_failed") return end
-         cb(U.writeJson(io,path,value))
+         cb(writeJson(io,path,value))
       end
    }
 end
@@ -126,7 +160,7 @@ function M.createManager(options)
    local function loadProfile(service)
       local profile=profiles[service.serviceId]
       if profile then return profile end
-      local saved,exists=U.readJson(fileIo,servicesPath.."/"..service.serviceId..".json")
+      local saved,exists=readJson(fileIo,servicesPath.."/"..service.serviceId..".json")
       if exists and (type(saved) ~= "table" or saved.version ~= 2 or
          saved.serviceId ~= service.serviceId or saved.directoryUrl ~= service.directoryUrl or
          type(saved.account) ~= "table" or type(saved.certificates) ~= "table") then
@@ -139,7 +173,7 @@ function M.createManager(options)
    end
    local function saveProfile(profile)
       profile.updatedAt=now()
-      return U.writeJson(fileIo,servicesPath.."/"..profile.serviceId..".json",profile)
+      return writeJson(fileIo,servicesPath.."/"..profile.serviceId..".json",profile)
    end
 
    local function certificateList(profile)
@@ -280,7 +314,7 @@ function M.createManager(options)
       local previous=activeProfile
       installProfile(profile,function(installed,problem)
          if not installed then return safeCallback(callback,nil,problem) end
-         local ok,saveProblem=U.writeJson(fileIo,activePath,{version=2,serviceId=profile.serviceId,
+         local ok,saveProblem=writeJson(fileIo,activePath,{version=2,serviceId=profile.serviceId,
             directoryUrl=profile.directoryUrl,updatedAt=now()})
          if not ok then
             return installProfile(previous or {certificates={}},function(restored,restoreProblem)
@@ -454,7 +488,7 @@ function M.createManager(options)
       run(function()
          local ready,problem=ensureDirectories()
          if not ready then return safeCallback(callback,nil,problem) end
-         local active,exists=U.readJson(fileIo,activePath)
+         local active,exists=readJson(fileIo,activePath)
          if not active then
             if exists then return reject(callback,"invalid_saved_state") end
             loaded=true

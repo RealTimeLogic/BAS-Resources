@@ -57,32 +57,21 @@ function FastMCP.protocolError(code, message, data)
 	       })
 end
 
-function FastMCP.toolResult(result)
-   result = result or {}
-   result.meta = result.meta or result._meta
-   return mark("toolResult", result)
+local function result(kind)
+   return function(v)
+      v = v or {}
+      v.meta = v.meta or v._meta
+      return mark(kind, v)
+   end
 end
 
-function FastMCP.resourceContent(content)
-   content = content or {}
-   content.meta = content.meta or content._meta
-   return mark("resourceContent", content)
-end
-
-function FastMCP.resourceResult(result)
-   result = result or {}
-   result.meta = result.meta or result._meta
-   return mark("resourceResult", result)
-end
+FastMCP.toolResult = result"toolResult"
+FastMCP.resourceContent = result"resourceContent"
+FastMCP.resourceResult = result"resourceResult"
+FastMCP.promptResult = result"promptResult"
 
 function FastMCP.message(content, role)
    return { role = role or "user", content = content }
-end
-
-function FastMCP.promptResult(result)
-   result = result or {}
-   result.meta = result.meta or result._meta
-   return mark("promptResult", result)
 end
 
 local arrayMT = { __jsontype = "array" }
@@ -91,29 +80,16 @@ function FastMCP.array(value)
    return setmetatable(value or {}, arrayMT)
 end
 
-function FastMCP.isError(value)
-   return type(value) == "table" and value.fastmcpType == "error"
+local function is(kind)
+   return function(v) return type(v) == "table" and v.fastmcpType == kind end
 end
 
-function FastMCP.isProtocolError(value)
-   return type(value) == "table" and value.fastmcpType == "protocolError"
-end
-
-function FastMCP.isToolResult(value)
-   return type(value) == "table" and value.fastmcpType == "toolResult"
-end
-
-function FastMCP.isResourceContent(value)
-   return type(value) == "table" and value.fastmcpType == "resourceContent"
-end
-
-function FastMCP.isResourceResult(value)
-   return type(value) == "table" and value.fastmcpType == "resourceResult"
-end
-
-function FastMCP.isPromptResult(value)
-   return type(value) == "table" and value.fastmcpType == "promptResult"
-end
+FastMCP.isError = is"error"
+FastMCP.isProtocolError = is"protocolError"
+FastMCP.isToolResult = is"toolResult"
+FastMCP.isResourceContent = is"resourceContent"
+FastMCP.isResourceResult = is"resourceResult"
+FastMCP.isPromptResult = is"promptResult"
 
 function FastMCP.isArray(value)
    local mt = type(value) == "table" and getmetatable(value)
@@ -155,11 +131,6 @@ local function componentEnabled(self, options)
    return self.defaultEnabled ~= false
 end
 
-local function mergeMeta(options)
-   local meta = shallowCopy(options.meta)
-   return meta
-end
-
 function FastMCP.create(options)
    if type(options) == "string" then options = { name = options } end
    assert(type(options) == "table", "options table required")
@@ -189,7 +160,15 @@ function FastMCP.create(options)
    return self
 end
 
-local function registerComponent(self, map, order, id, component)
+local function registerComponent(self, map, order, id, component, options)
+   -- Add optional fields here so sparse components need fewer table slots.
+   component.title = options.title
+   component.description = options.description
+   component.tags = options.tags or {}
+   component.meta = shallowCopy(options.meta)
+   component.icons = options.icons
+   component.enabled = componentEnabled(self, options)
+   component.authorize = options.authorize or options.auth
    if map[id] ~= nil then
       if self.onDuplicate == "error" then
 	 error("Duplicate component: " .. tostring(id))
@@ -222,21 +201,14 @@ function FastMCP:tool(name, options, handler)
    local component = {
       kind = "tool",
       name = name,
-      title = options.title,
-      description = options.description,
       inputSchema = inputSchema,
       outputSchema = options.outputSchema,
-      tags = options.tags or {},
-      meta = mergeMeta(options),
       annotations = options.annotations,
-      icons = options.icons,
-      enabled = componentEnabled(self, options),
       timeoutMs = options.timeoutMs,
-      authorize = options.authorize or options.auth,
       onInputError = options.onInputError,
       handler = handler
    }
-   registerComponent(self, self.tools, self.toolOrder, name, component)
+   registerComponent(self, self.tools, self.toolOrder, name, component, options)
    return self
 end
 
@@ -252,18 +224,11 @@ function FastMCP:resource(uri, options, handlerOrValue)
       kind = "resource",
       uri = uri,
       name = options.name or uri,
-      title = options.title,
-      description = options.description,
       mimeType = options.mimeType or "text/plain",
-      tags = options.tags or {},
-      meta = mergeMeta(options),
       annotations = options.annotations,
-      icons = options.icons,
-      enabled = componentEnabled(self, options),
-      authorize = options.authorize or options.auth,
       value = handlerOrValue
    }
-   registerComponent(self, self.resources, self.resourceOrder, uri, component)
+   registerComponent(self, self.resources, self.resourceOrder, uri, component, options)
    return self
 end
 
@@ -281,21 +246,14 @@ function FastMCP:resourceTemplate(uriTemplate, options, handler)
       kind = "resourceTemplate",
       uriTemplate = uriTemplate,
       name = options.name or uriTemplate,
-      title = options.title,
-      description = options.description,
       mimeType = options.mimeType or "text/plain",
       parameters = options.parameters or {},
-      tags = options.tags or {},
-      meta = mergeMeta(options),
       annotations = options.annotations,
-      icons = options.icons,
-      enabled = componentEnabled(self, options),
-      authorize = options.authorize or options.auth,
       handler = handler,
       pattern = pattern,
       paramNames = names
    }
-   registerComponent(self, self.resourceTemplates, self.resourceTemplateOrder, uriTemplate, component)
+   registerComponent(self, self.resourceTemplates, self.resourceTemplateOrder, uriTemplate, component, options)
    return self
 end
 
@@ -311,17 +269,10 @@ function FastMCP:prompt(name, options, handler)
    local component = {
       kind = "prompt",
       name = name,
-      title = options.title,
-      description = options.description,
       arguments = options.arguments or {},
-      tags = options.tags or {},
-      meta = mergeMeta(options),
-      icons = options.icons,
-      enabled = componentEnabled(self, options),
-      authorize = options.authorize or options.auth,
       handler = handler
    }
-   registerComponent(self, self.prompts, self.promptOrder, name, component)
+   registerComponent(self, self.prompts, self.promptOrder, name, component, options)
    return self
 end
 
@@ -444,12 +395,7 @@ function FastMCP:findResourceTemplate(uri, ctx)
 	       if not decoded then return tmpl, nil, FastMCP.protocolError(-32602, "Invalid resource-template parameter", { code=decodeErr, field=name }) end
 	       params[name] = decoded
 	    end
-	    local properties, required = {}, {}
-	    for name, def in pairs(tmpl.parameters or {}) do
-	       properties[name] = def
-	       if def.required == true then required[#required + 1] = name end
-	    end
-	    local checked, validationErr = Schema.validate({ type="object", properties=properties, required=required, additionalProperties=false }, params, { strict=self.strictSchemas })
+	    local checked, validationErr = Schema.validateArguments(tmpl.parameters, params, self.strictSchemas)
 	    if validationErr then return tmpl, nil, FastMCP.protocolError(-32602, "Invalid resource-template parameter", validationErr) end
 	    return tmpl, checked
 	 end
@@ -555,14 +501,7 @@ function FastMCP:getPrompt(name, arguments, ctx)
    if not self:isAuthorized(prompt, ctx) then
       return FastMCP.protocolError(-32001, "Unauthorized")
    end
-   local properties, required = {}, {}
-   for argName, def in pairs(prompt.arguments or {}) do
-      properties[argName] = shallowCopy(def)
-      properties[argName].required = nil
-      properties[argName].type = properties[argName].type or "string"
-      if def.required == true then required[#required + 1] = argName end
-   end
-   local checked, validationErr = Schema.validate({ type="object", properties=properties, required=required, additionalProperties=false }, arguments or {}, { strict=self.strictSchemas })
+   local checked, validationErr = Schema.validateArguments(prompt.arguments, arguments or {}, self.strictSchemas, true)
    if validationErr then return FastMCP.protocolError(-32602, "Invalid prompt arguments", validationErr) end
    local ok, result = pcall(prompt.handler, checked, ctx or {})
    if not ok then

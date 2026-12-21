@@ -6,8 +6,8 @@ local WebSocketSocket = require("opcua.ws.websocket")
 local M = {}
 
 local SUBPROTOCOL = "opcua+uacp"
-local DEFAULT_OPCUA_PORT = 4840
-local UACP_HEADER_SIZE = 8
+local DEFAULT_OPCUA_PORT <const> = 4840
+local UACP_HEADER_SIZE <const> = 8
 
 local function decodeHeader(data)
   if type(data) ~= "string" or #data < UACP_HEADER_SIZE then

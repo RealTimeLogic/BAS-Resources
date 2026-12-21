@@ -1,84 +1,109 @@
-# Build Mako and Xedge resource packages
+# Build resource packages for BAS, Mako Server and Xedge
 
-These scripts package the Lua modules, web pages, and other files that
-Mako Server and Xedge load at runtime. You can also assemble your own ZIP.
-Build the native Barracuda App Server (BAS) executable or firmware separately.
+Use these scripts to package the Lua libraries, startup files and web
+pages for Mako Server or Xedge. You can also choose the files for a
+custom build.
 
-If you just want to run Mako, download the [Mako Developer Edition](https://makoserver.net/documentation/developer-package/).
-The [Mako resource ZIP](https://makoserver.net/download/packages/mako.zip) and
-[Xedge app for Mako](https://makoserver.net/download/packages/Xedge.zip) are also available separately.
+- For a **custom Barracuda App Server (BAS) build**, combine the Lua
+  libraries you need with [your own startup script](https://realtimelogic.com/ba/doc/en/GettingStarted.html#EnablingLua)
+  and web files.
+- For a **custom Xedge release build**, start with the standalone Xedge ZIP
+  and [keep only the components and libraries your product needs](https://realtimelogic.com/ba/doc/en/Production.html#release).
+
+If you just want to write Lua, start with
+[Mako Server Developer Edition](https://realtimelogic.com/ba/doc/en/Mako.html#makozip_developer)
+or download [`mako.zip`](https://makoserver.net/download/packages/mako.zip)
+and the [Xedge app for Mako](https://makoserver.net/download/packages/Xedge.zip).
 
 ## Choose a package
 
-- **Mako Server** loads its resources from `mako.zip`.
-- **Standalone Xedge** embeds `Xedge.zip` in the firmware. The ZIP includes
-  the shared Lua libraries. If flash space is limited, you can
-  [assemble a smaller ZIP](#build-a-smaller-standalone-xedge-zip).
-- **Xedge on Mako** uses Mako's shared Lua libraries, automatic certificate
-  management, and network listeners. Build the app and `mako.zip` from the
-  same checkout.
+For a standard package, open `build/` in Windows Command Prompt or a Linux
+Bash terminal and run the command for your system. For a custom build, see
+the last two rows. Build the BAS executable or firmware separately.
 
-**If you need both Xedge editions, save a copy of the first `Xedge.zip`
-before you build the second.** Both builders replace `build/Xedge.zip`.
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Package</th>
+      <th scope="col">Windows</th>
+      <th scope="col">Linux</th>
+      <th scope="col">Output</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://realtimelogic.com/ba/doc/en/Mako.html#mako_zip">Mako Server</a></td>
+      <td><code>mako.cmd</code></td>
+      <td><code>bash mako.sh</code></td>
+      <td><code>mako.zip</code></td>
+    </tr>
+    <tr>
+      <td><a href="https://realtimelogic.com/ba/examples/xedge/readme.html#compiling">Standalone Xedge</a></td>
+      <td><code>Xedge.cmd</code></td>
+      <td><code>bash Xedge.sh</code></td>
+      <td><code>Xedge.zip</code> and <code>XedgeZip.c</code></td>
+    </tr>
+    <tr>
+      <td><a href="https://realtimelogic.com/ba/doc/en/Mako.html#ide">Xedge on Mako</a></td>
+      <td><code>XedgeMako.cmd</code></td>
+      <td><code>bash XedgeMako.sh</code></td>
+      <td><code>Xedge.zip</code></td>
+    </tr>
+    <tr>
+      <td><a href="https://realtimelogic.com/ba/doc/en/GettingStarted.html#UsingLSP">Custom BAS</a></td>
+      <td colspan="3">Choose the <a href="../src/core/.lua">Lua libraries</a> your application needs and package them with your own startup script and web files.</td>
+    </tr>
+    <tr>
+      <td><a href="https://realtimelogic.com/ba/examples/xedge/readme.html#custom-resources">Custom Xedge</a></td>
+      <td colspan="3"><a href="#build-a-smaller-standalone-xedge-zip">Trim the standalone Xedge ZIP</a> to include only the components and libraries your product needs.</td>
+    </tr>
+  </tbody>
+</table>
 
-Run one command from `build/`. On Windows, use Command Prompt. On Linux,
-install `zip` first and use Bash. Standalone Xedge also requires
-[`bin2c`](#build-tools), even for a ZIP-only build.
+**Building standalone Xedge and Xedge on Mako?** Save the first `Xedge.zip`
+in another folder before starting the second build. Both commands write
+the same file.
 
-| What are you building? | Windows | Linux | Default output in `build/` |
-| --- | --- | --- | --- |
-| Mako Server resources | `mako.cmd` | `bash mako.sh` | `mako.zip` |
-| Standalone Xedge resources | `Xedge.cmd` | `bash Xedge.sh` | `Xedge.zip` and `XedgeZip.c` |
-| Xedge as a Mako Server application | `XedgeMako.cmd` | `bash XedgeMako.sh` | `Xedge.zip` |
+- **Standalone Xedge** starts with `.config`. Compile the new `XedgeZip.c`
+  into your firmware each time you change the resources.
+- **Xedge on Mako** starts with `.preload` and uses Mako's shared libraries.
+  Build both ZIPs from the same checkout so Xedge gets the library versions it expects.
 
-To tell the two `Xedge.zip` files apart, look at the root of the archive.
-Standalone Xedge has `.config`. The Mako app has `.preload`.
+The repository includes [Windows tools](../tools/windows). At a `[Y,N]`
+prompt, press `Y` or `N` without Enter. On Linux, install `zip` for either
+Mako package and answer prompts with lowercase `y` or `n`.
+Standalone Xedge can use [any of three compressors](#standalone-xedge-compression).
 
 ## Choose what to include
 
 ### FastMCP modules
 
-Mako Server and Xedge can run without AI or FastMCP. The default `mako.zip`
-and standalone `Xedge.zip` include four [FastMCP](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html)
-modules for the Model Context Protocol (MCP). Xedge on Mako uses the modules
-in `mako.zip`.
+Keep all four [FastMCP modules](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html#modules)
+for [LSP-Claw](https://realtimelogic.com/ba/doc/en/Xedge.html#lspclaw)
+or [FuguHub](https://github.com/RealTimeLogic/FuguHub). Both load them
+at startup, even without an AI assistant connected.
 
-**Check your applications before removing FastMCP.**
-[FuguHub](https://github.com/RealTimeLogic/FuguHub) on Mako and
-[LSP-Claw](https://github.com/RealTimeLogic/LSP-Claw) on Mako or Xedge load
-all four modules from the host at startup, even if you never connect an AI
-client.
-
-Applications that enable [OAuth for FastMCP](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html#oauth)
-also need the matching `.lua/oauth2.lua` in the host package. The default
-packages include it. FastMCP loads no OAuth code on its own.
-
-If none of your applications use FastMCP, omit `.lua/fastmcp/` from your
-custom ZIP. For standalone Xedge, remove that directory from the unpacked
-resources before you [rebuild the ZIP and regenerate `XedgeZip.c`](#build-a-smaller-standalone-xedge-zip).
+The standard packages include these modules. If no apps use the Model
+Context Protocol (MCP), you can omit `.lua/fastmcp/` from a custom ZIP.
+For [OAuth access control](https://realtimelogic.com/ba/doc/en/lua/FastMCP.html#oauth),
+keep `.lua/oauth2.lua`, `.lua/oauth2/_resource.lua` and `.lua/oauth2/_verify.lua`.
 
 ### Build a smaller standalone Xedge ZIP
 
-If your device runs Lua applications without the browser-based Xedge editor,
-you can save flash space by keeping the Xedge engine and omitting the editor
-pages, JavaScript, and stylesheets.
+If customers only use your control panel, you can keep the application
+manager and save flash by leaving out the editor.
+The [Xedge release guide](https://realtimelogic.com/ba/examples/xedge/readme.html#custom-resources)
+shows how to trim the package. You can also [supply your own startup script](https://realtimelogic.com/ba/examples/xedge/readme.html#custom-startup).
 
-1. Unpack the standalone `Xedge.zip` into a new directory, or create your
-   own resource directory. The [Xedge release guide](https://realtimelogic.com/ba/examples/xedge/readme.html#release)
-   shows how to trim the standard package or supply your own startup code.
-2. Keep the startup script `.config` at the root of the resource directory.
-   Preserve the paths that your startup code, the Xedge engine, and your
-   applications use to load files.
-3. If the parent directory already contains `Xedge.zip` or `XedgeZip.c`,
-   move those files aside. An existing ZIP can retain files you meant to
-   exclude.
-4. From the directory that contains `.config`, run the commands for your
-   platform.
+1. Unpack the standalone ZIP into a new folder. Keep `.config` at the
+   top level and remove the files you don't need.
+2. Move any existing `Xedge.zip` and `XedgeZip.c` out of the parent
+   folder so old files can't carry over into the new ZIP.
+3. From the folder containing `.config`, run the commands for your system.
 
-**Windows (Command Prompt)**
+**Windows Command Prompt**
 
-Set `BAS_TOOLS` to the full path of the [bundled Windows tools](../tools/windows)
-in your checkout.
+Replace the sample path with the full path to [tools/windows](../tools/windows).
 
 ```bat
 set "BAS_TOOLS=C:\path\to\BAS-Resources\tools\windows"
@@ -86,208 +111,266 @@ set "BAS_TOOLS=C:\path\to\BAS-Resources\tools\windows"
 "%BAS_TOOLS%\bin2c.exe" -z getLspZipReader ..\Xedge.zip ..\XedgeZip.c
 ```
 
-**Linux (Bash)**
+**Linux Bash**
 
-Run with `zip` and `bin2c` on your path.
+Put `zip` and [`bin2c`](../tools/linux) on your `PATH`.
 
 ```sh
 zip -9 -r ../Xedge.zip .
-cd ..
-bin2c -z getLspZipReader Xedge.zip XedgeZip.c
+bin2c -z getLspZipReader ../Xedge.zip ../XedgeZip.c
 ```
 
-Both examples create `Xedge.zip` and `XedgeZip.c` one level above the resource
-directory. Check that the ZIP contains `.config` at the root and only the
-files you selected. Compile the new `XedgeZip.c` into the firmware. The size
-of `Xedge.zip` is the number of resource bytes in the C array.
+Both files appear in the parent folder. Check that `.config` is at the
+top of the ZIP, then rebuild the firmware with `XedgeZip.c`. If the ZIP
+contains precompiled Lua, include [the bytecode checks](xedge-bytecode.h)
+in your firmware build.
 
 ### OPC UA profiles
 
-For OPC Unified Architecture (OPC UA), choose **minimal** for a binary TCP
-client or server that needs discovery, sessions, browsing, reads, and writes.
-Choose **full** for server subscriptions, methods, events, HTTP or WebSocket
-transport, JSON, MQTT Pub/Sub, or XML model import and export.
+For OPC Unified Architecture (OPC UA), use the **same**
+`BA_ENABLE_LUA_OPCUA` value in the native build and the resource build.
+The Lua files in the ZIP need the matching C functions in the host.
+The [BAS configuration guide](https://realtimelogic.com/ba/doc/en/C/reference/html/BaConfigGuide.html#baconfig_modules)
+explains how to select native modules.
 
-At the OPC UA prompt, `n` omits OPC UA. The profile you get with `y`
-depends on the builder.
-
-| Builder | OPC UA selection |
+| Value | What the package includes |
 | --- | --- |
-| Standalone Xedge on Windows or Linux | `y` selects **minimal** (profile `3`). |
-| Mako on Windows | `y` selects **full** (profile `1`). |
-| Mako on Linux | No prompt. Defaults to **full**. A nonempty `OPCUA_ROOT` overrides the profile with `2` so a development checkout can supply its own modules. |
-| Xedge on Mako | Uses Mako's profile. |
+| `0` | No OPC UA support. Choose `n` when prompted. |
+| `1` | Full client and server with all Lua files in [src/opcua](../src/opcua). Adds subscriptions, methods, events, web connections and publish/subscribe messaging. |
+| `2` | Your application supplies the Lua files and links the native module separately. |
+| `3` | [Minimal file set](opcua-min.txt) for binary TCP clients and servers. You can browse the model and read and write values. |
 
-To skip the prompt, set `BA_ENABLE_LUA_OPCUA` before building. Use the same
-numeric value in the native build. The Mako and Xedge makefiles in the BAS
-software development kit (SDK) pass it to both the C compiler and the
-resource builder.
+Answering `y` selects profile `3` for standalone Xedge or `1` for Mako
+on Windows. On Linux, Mako defaults to `1` and uses `2` if `OPCUA_ROOT`
+has a value. Xedge on Mako uses Mako's profile.
 
-| `BA_ENABLE_LUA_OPCUA` | Native build | Lua files in the ZIP |
-| --- | --- | --- |
-| `0` | OPC UA disabled | None |
-| `1` | Full namespace 0 (the standard information model) | All OPC UA Lua modules |
-| `2` | Register a separately linked module | None. The application supplies the Lua files. |
-| `3` | Minimal namespace 0 | Binary TCP client/server and minimal model files |
+To build **standalone Xedge with the full profile**, run the commands
+for your system in `build/`.
 
-For **full** OPC UA in standalone Xedge, run the example for your platform
-from `build/`. The Windows setting stays in effect in that Command Prompt
-window until you change or clear it.
+| Windows Command Prompt | Linux Bash |
+| --- | --- |
+| `set "BA_ENABLE_LUA_OPCUA=1"` then `Xedge.cmd` | `BA_ENABLE_LUA_OPCUA=1 bash Xedge.sh` |
 
-```bat
-rem Windows Command Prompt
-set "BA_ENABLE_LUA_OPCUA=1"
-Xedge.cmd
-```
+On Windows, run `set "BA_ENABLE_LUA_OPCUA="` afterward to restore the
+prompt. Without this variable, `Xedge.cmd` also accepts `IncludeOpcUa=yes`
+for minimal or `IncludeOpcUa=no` to omit OPC UA.
+See [the OPC UA examples](https://realtimelogic.com/ba/opcua/index.html#where-to-start).
 
-```sh
-# Linux. The setting applies to this build only.
-BA_ENABLE_LUA_OPCUA=1 bash Xedge.sh
-```
+## Choose how to package Lua
 
-On Windows, `Xedge.cmd` also accepts `IncludeOpcUa=yes` (minimal) or
-`IncludeOpcUa=no` (omit OPC UA). An explicit `BA_ENABLE_LUA_OPCUA` takes
-precedence.
+[Compare the Lua builds](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#build-options)
+to see how moving compilation to your computer affects startup time
+and flash use. Try the [Windows and Linux build commands](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#build-commands)
+in `build/`.
 
-The minimal profile uses [opcua-min.txt](opcua-min.txt). Each line names a
-source directory followed by any filename patterns to exclude. Full builds
-copy every `.lua` file under `src/opcua`.
+| Your goal | Setting |
+| --- | --- |
+| Debug with the original variable names and line numbers | `BAS_MINIFY_LUA=no` with precompilation off. This is the default for Mako and Xedge on Mako. |
+| Save flash space | `BAS_MINIFY_LUA=yes` shortens local names and removes blank lines. This is the standalone Xedge default. |
+| Start standalone Xedge faster | `XEDGE_PRECOMPILE_LUA=yes` compiles Lua on your computer and takes priority over minification. |
+| Save random access memory (RAM) without changing the ZIP | Compile BAS with `BA_LUA_STRIP_LIBRARY_LOCALS=1`. |
 
 ### Lua minification on Windows and Linux
 
-Standalone Xedge minifies Lua by default. Mako and Xedge on Mako package
-the original Lua by default. Set `BAS_MINIFY_LUA=yes` or
-`BAS_MINIFY_LUA=no` to override either default.
+Look for `Minified and verified` in the build output. The builder works
+on temporary copies of the Lua modules and top-level startup scripts.
+If verification fails, it warns you and packages the original source.
+Breakpoints and error messages refer to the files in the ZIP.
 
-**For source-level debugging, set `BAS_MINIFY_LUA=no` and rebuild the package.**
-For embedded resources, rebuild the firmware with the regenerated `XedgeZip.c`.
-With minification on, the debugger shows shortened local names, and breakpoints
-and tracebacks use line numbers from the packaged source.
+### Optional stripped bytecode for standalone Xedge
 
-The minifier works on a temporary copy of the `.lua` files. It removes blank
-lines and shortens local variable, parameter, and function names while keeping
-public field names. Frequently used names get the shortest spellings, and
-separate scopes can reuse them. The Lua compiler checks the changes. If the
-tool, staging, or verification fails, the builder warns and packages the
-original Lua files.
+Precompiling the same Xedge code
+[cut Lua startup time by 71%](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#execution),
+from 953 to 276 milliseconds. Three more optimizations brought it down to
+247 milliseconds. Compared with minified source, this build saved
+101 kibibytes (KiB) of peak Lua RAM and used 81 KiB more flash for the ZIP.
+
+We used a 240 MHz ESP32-S3 with 8 MB of external pseudo-static RAM (PSRAM).
+When data isn't cached, reading from PSRAM takes longer than reading from
+internal RAM. [Compare all four builds in How BAS Runs Lua](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#results).
+
+Stripped *bytecode* contains compiled instructions without the debug
+information. Check that [both Lua builds use compatible formats](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#portability)
+so the device can load those instructions. Look for `Precompiled (stripped) and verified`
+in the output. The build stops if it can't compile or verify the files.
+If you skip C file generation, include [xedge-bytecode.h](xedge-bytecode.h)
+in your firmware build.
+
+### Save RAM while keeping Lua source
+
+Set `BA_LUA_STRIP_LIBRARY_LOCALS=1` when compiling the BAS Lua core and
+its input/output bindings. Tracebacks keep file names and line numbers.
+The debugger can no longer show local variable names in built-in
+libraries. See [which files this affects](https://realtimelogic.com/ba/doc/en/HowLuaRuns.html#library-locals).
+
+## Compress the package and choose extras
+
+### Standalone Xedge compression
+
+If flash is tight, we recommend [Efficient Compression Tool (ECT)](https://github.com/fhanau/Efficient-Compression-Tool).
+You only need one compressor. Put it on `PATH`. With the bundled
+`xlua`, the builder tries these tools in order.
+
+| Priority | Windows | Linux | Compression |
+| --- | --- | --- | --- |
+| 1 | `ect.exe` | `ect` | Level 9, strict lossless |
+| 2 | `7z.exe` | `7zz`, then `7z` | [Ultra Deflate](https://7-zip.opensource.jp/chm/cmdline/switches/method.htm) with `-mx=9 -mfb=258 -mpass=15` |
+| 3 | `zip.exe` (included) | `zip` | Level 9 |
+
+Windows also checks `%ProgramFiles%\7-Zip`. Set `XEDGE_7ZIP=no` to skip
+7-Zip. The builder uses the BAS ZIP reader to compare each file with
+the prepared copy. It reports the file count and ZIP size on success,
+tries the next tool on failure and stops if none works.
+
+If `xlua` is missing or incompatible, a source build falls back to
+`zip` and the original Lua files. Bytecode builds require `xlua`.
+
+#### Install ECT on Windows x64
+
+Use [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/f/fhanau/Efficient-Compression-Tool)
+or extract `ect.exe` from the [Windows ZIP](https://github.com/fhanau/Efficient-Compression-Tool/releases/download/v0.9.5/ect-0.9.5-win64.zip)
+to a folder on `PATH`.
+
+```bat
+winget install --id fhanau.Efficient-Compression-Tool --exact --source winget --scope user
+```
+
+Open a new Command Prompt and run `ect -help`.
+
+#### Install ECT on Ubuntu
+
+Build [ECT 0.9.5](https://github.com/fhanau/Efficient-Compression-Tool/releases/tag/v0.9.5)
+in a separate working folder.
+
+```sh
+sudo apt install build-essential cmake git nasm
+git clone --recursive --branch v0.9.5 https://github.com/fhanau/Efficient-Compression-Tool.git
+cd Efficient-Compression-Tool
+cmake -S src -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+sudo install -m 755 build/ect /usr/local/bin/ect
+ect -help
+```
+
+On either platform, once you see the help text, return to `build/` and
+[rebuild standalone Xedge](#choose-a-package).
 
 ### JavaScript and CSS
 
-Answer `y` at the JavaScript and CSS prompt to minify these files, or `n` to
-keep them as written. Minification requires Node.js and npm. This choice is
-independent of `BAS_MINIFY_LUA`.
+Answer `y` to shrink JavaScript and Cascading Style Sheets (CSS) with
+Node.js and npm. Answer `n` to keep the files easy to read in the
+browser's developer tools. This choice is independent of the Lua settings.
 
-| Builder | How to skip the JavaScript and CSS prompt |
+| Builder | How to automate the choice |
 | --- | --- |
 | Mako on Windows or Linux | Set `MinifyMakoZip=yes` or `MinifyMakoZip=no`. |
 | Either Xedge builder on Windows | Set `MinifyXedgeZip=yes` or `MinifyXedgeZip=no`. |
-| Either Xedge builder on Linux | The script reads a lowercase `y` or `n` from standard input. |
+| Either Xedge builder on Linux | Supply `y` or `n` on standard input. For standalone Xedge, set `BA_ENABLE_LUA_OPCUA` first to skip the earlier prompt. |
 
 ### Optional Lua libraries
 
-Mako and standalone Xedge look for these directories **beside the BAS-Resources
-checkout**. When a directory is present, the builder copies its Lua support
-files. Enable the corresponding native module when compiling the executable.
+Place these folders **beside BAS-Resources**. For example, put
+`projects/LPeg` next to `projects/BAS-Resources`. Mako and standalone
+Xedge copy the Lua files they find. Enable the matching
+[native modules](https://realtimelogic.com/ba/doc/en/C/reference/html/BaConfigGuide.html#baconfig_modules)
+in the host build.
 
-| Directory | Files added to the package |
+| Folder | Files added |
 | --- | --- |
-| `lua-protobuf` | `protoc.lua`, `serpent.lua`, and the Sparkplug resources |
-| `LPeg` | `re.lua` for the LPeg pattern-matching library |
+| `lua-protobuf` | `protoc.lua`, `serpent.lua` and [Sparkplug B resources](https://realtimelogic.com/ba/doc/en/lua/Sparkplug.html#prerequisites) |
+| `LPeg` | `re.lua` for pattern matching |
 | `CBOR` and `LPeg` | `cbor_s.lua` for Concise Binary Object Representation (CBOR) |
+
+Sparkplug B reads `sparkplug_b.pb` directly, so the device can skip loading
+the schema compiler. If the file is missing, it reads `sparkplug_b.proto`.
+After editing [the schema](../src/sparkplug/sparkplug_b.proto), regenerate
+`sparkplug_b.pb` with a Protocol Buffers build of `xlua`. Run this from
+the repository root on Windows or Linux. Keep both files together.
+
+```text
+xlua build/sparkplug.lua
+```
 
 ## Match the resources to the host
 
 ### PSA resources
 
-Standalone Xedge uses the software Trusted Platform Module (softTPM) by
-default. For firmware that uses a Platform Security Architecture (PSA)
-Crypto provider, select PSA in both the native and resource builds.
+Standalone Xedge uses a software Trusted Platform Module (TPM) by
+default. To use Platform Security Architecture (PSA) Crypto, follow the
+[provider setup guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html#psa-build).
+**Before switching key stores**, recover any encrypted data you need
+with the original setup. See [which settings affect compatibility](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAHowItWorks.html#psa-data-compatibility).
 
-**If you are switching from softTPM or from PSA roots that use PBKDF2 or
-SP 800-108, recover your encrypted data first.** Use the original setup
-to read the data you need. The new keys cannot decrypt it, and BAS does
-not migrate it automatically.
+[Choose shared or device-specific keys](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html#psa-provisioning),
+set `SHARKSSL_PSA_CONSUMER=1` in the native build and select the
+matching resources from `build/`.
 
-1. Check that the provider supports persistent keys, AES-256-GCM, and
-   HKDF-SHA-512 (HKDF-SHA-256 if `SHARKSSL_USE_SHA_512=0`).
-2. For device-only data, set the native option
-   `BA_PSA_GLOBALKEY_USE_DEVICE_ROOT=1`. To share encrypted data across
-   devices, leave it at `0`, provision a common global root, and use matching
-   key derivation settings.
-3. Set `SHARKSSL_PSA_CONSUMER=1` in the native build.
-4. Set `SHARKSSL_PSA_CONSUMER=1` in the resource builder's environment.
-   On Windows, `Xedge-PSA.cmd` sets this variable and runs `Xedge.cmd`.
+| Windows Command Prompt | Linux Bash |
+| --- | --- |
+| `Xedge-PSA.cmd` | `SHARKSSL_PSA_CONSUMER=1 bash Xedge.sh` |
 
-The standalone builder installs Mako's `psatpm.lua` as `.lua/tpm.lua` when
-`SHARKSSL_PSA_CONSUMER=1`. An unset variable or `0` selects softTPM.
+The builder installs [Mako's `psatpm.lua`](../src/mako/.lua/psatpm.lua)
+as `.lua/tpm.lua`. To return to the software TPM on Windows, run
+`set "SHARKSSL_PSA_CONSUMER="` before the next build. The Linux setting
+applies to one command.
 
-Mako always packages `psatpm.lua` and initializes it in `.openports` when the
-executable uses PSA. Xedge on Mako uses Mako's initialized TPM. A PSA host
-stops at startup if it cannot initialize its roots.
-
-The [PSA integration guide](https://realtimelogic.com/ba/doc/en/C/reference/html/PSAIntegration.html)
-covers provider requirements, provisioning, and the native build settings.
+[Mako](https://realtimelogic.com/ba/doc/en/Mako.html#psa) always packages
+`psatpm.lua`. Xedge on Mako uses the key store Mako initializes.
 
 ### Standalone Xedge CA certificates
 
-Compile both BAS and the standalone Xedge host with `BA_ENABLE_EMBEDDED_CA=1`.
-Standalone Xedge reads its trusted certificate authority (CA) roots from
-`inc/cacert.h` in BAS. Its package omits `.certificate/cacert.shark`. A host
-that expects the file needs a matching file-based package. Mako and Xedge on
-Mako use Mako's trust configuration.
-
-To change which issuers the default Transport Layer Security (TLS) client
-trusts, choose one of these options.
-
-- To update the standard roots, run `mkEmbeddedCaCert.cmd` or
-  `mkEmbeddedCaCert.sh` in the full BAS SDK.
-- For a private or smaller trust store, run
-  `SharkSSLParseCAList your-roots.pem > cacert.h` and place the header on
-  the BAS include path.
-
-Rebuild the firmware to use the new root set.
+Standalone Xedge reads trusted certificate authority (CA) roots from
+`inc/cacert.h`. Compile both BAS and Xedge with `BA_ENABLE_EMBEDDED_CA=1`.
+The ZIP omits `.certificate/cacert.shark`. See
+[how to update the embedded roots on Windows or Linux](https://realtimelogic.com/ba/examples/xedge/readme.html#embedded-ca)
+and [how the client uses them](https://realtimelogic.com/ba/doc/en/lua/tls.html#sharkclient_embedded_example).
+Xedge on Mako uses [Mako's CA list](../README.md#mkcacertsh).
 
 ### Random-generator startup
 
-The native host initializes the random generator before Lua starts. On
-non-PSA hosts, the shared [seed.lua](../src/core/.lua/seed.lua) adds public
-beacon data and clock timing as supplemental input. Its background worker
-uses authenticated HTTPS and logs download failures.
-
-Mako starts the worker assuming a valid clock. Standalone Xedge starts it
-when the device clock is less than a day behind the firmware build time or
-when it receives a time synchronization event. Xedge on Mako uses Mako's
-worker. PSA hosts use their provider's random generator.
+The host initializes its random number generator before Lua starts.
+PSA builds use the platform provider. On other builds,
+[`seed.lua`](../src/core/.lua/seed.lua) adds [timing data and public randomness](https://realtimelogic.com/ba/doc/en/lua/utilities.html#ba_rndseed)
+to the platform's own input. Mako starts this task when it launches.
+Standalone Xedge waits until the clock is less than a day behind the
+firmware build time or the device receives a time synchronization event.
 
 ## Build tools
 
-- **`zip`** creates the archives. Windows users can add the bundled
-  [tools/windows](../tools/windows) directory to `PATH` for both `zip.exe`
-  and `bin2c.exe`.
-- **`bin2c`** converts the standalone Xedge ZIP to a C array for embedding.
-  If you only need the ZIP, set `NO_BIN2C=1`. To generate `XedgeZip.c`
-  again, unset `NO_BIN2C`. Even `NO_BIN2C=0` skips generation.
-  Both standalone builders still check for `bin2c` at startup. Windows and
-  64-bit Linux binaries are included. To build the tool yourself, run
-  `gcc -o bin2c bin2c.c` in the directory containing the
-  [bin2c source](https://github.com/RealTimeLogic/BAS/blob/main/tools/bin2c.c).
-- **`xlua`** minifies Lua. The builders try the bundled Windows x64 or static
-  Linux x86-64 binary, then look on `PATH` for a Lua 5.5 `xlua` with LPeg
-  and the BAS filesystem functions.
+The [Windows](../tools/windows) and [Linux](../tools/linux) tool folders
+include `bin2c` to convert a ZIP to C and [`xlua`](https://realtimelogic.com/ba/doc/en/xlua.html#xlua_start)
+to prepare the Lua files. The builders try the bundled 64-bit `xlua`
+first, then look on `PATH` for Lua 5.5 with LPeg and BAS file support.
+For standalone verification, `xlua` needs `ba.openio` and `ba.mkio`.
+
+**Only need the standalone ZIP?** To inspect the package before
+embedding it, set `NO_BIN2C`. Any nonempty value, even `0`, skips
+generation of `XedgeZip.c`. Restore C file generation before building
+the firmware so it includes the new ZIP.
+
+| Task | Windows Command Prompt | Linux Bash |
+| --- | --- | --- |
+| Build only the ZIP | `set "NO_BIN2C=1"` then `Xedge.cmd` | `NO_BIN2C=1 bash Xedge.sh` |
+| Restore C file generation | `set "NO_BIN2C="` then `Xedge.cmd` | `unset NO_BIN2C` then `bash Xedge.sh` |
+
+To build [`bin2c`](https://github.com/RealTimeLogic/BAS/blob/main/tools/bin2c.c)
+with GCC on either system, run `gcc -o bin2c bin2c.c` in its source folder.
 
 ### Rebuild the bundled Lua tool
 
-For prerequisites, plugin options, and cross-compilation, see the
-[xlua build guide](https://github.com/RealTimeLogic/BAS/blob/main/tools/xlua/README.md)
-for the [amalgamated BAS interpreter](https://github.com/RealTimeLogic/BAS/blob/main/tools/xlua/xlua.c).
-With BAS and BAS-Resources checked out side by side, you can also
-[open the guide locally](../../BAS/tools/xlua/README.md).
+Follow the [xlua build guide](https://github.com/RealTimeLogic/BAS/blob/main/tools/xlua/README.md).
+Use [`xlua.mk`](https://github.com/RealTimeLogic/BAS/blob/main/xlua.mk)
+with LPeg beside BAS or set `LPEGDIR`. These Make settings apply to both
+bundled builds.
 
-**Packaging quick reference**
+```text
+BA_ENABLE_LUA_OPCUA=0 NO_SQL=1 PROTOBUFDIR= CBORDIR= XLUA_MDNS=0 XLUA_DEBUGGER=0 XLUA_MODULE_INTERFACE=0
+```
 
-If you maintain the bundled `xlua`, use [`xlua.mk`](https://github.com/RealTimeLogic/BAS/blob/main/xlua.mk) in the BAS SDK and place
-LPeg next to BAS (or set `LPEGDIR`). The packaging build uses
-`BA_ENABLE_LUA_OPCUA=0 NO_SQL=1 PROTOBUFDIR= CBORDIR= XLUA_MDNS=0 XLUA_DEBUGGER=0 XLUA_MODULE_INTERFACE=0`.
-For Windows, use the static MSVC runtime (`CFLAGS=/MT`). For Linux x86-64,
-use a musl toolchain with `LDFLAGS="-static -s"`. Check the resulting tool
-with `xlua -e "print(_VERSION, require('lpeg').version)"`.
+Use `CFLAGS=/MT` on Windows x64 and a musl toolchain with
+`LDFLAGS="-static -s"` on Linux x86-64. With the new tool on `PATH`,
+use the same command on either platform to display the Lua and LPeg versions.
+
+```text
+xlua -e "print(_VERSION, require('lpeg').version)"
+```

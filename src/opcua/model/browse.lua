@@ -27,19 +27,19 @@ local AccessLevel = const.AccessLevel
 local AttributeId = const.AttributeId
 local DataTypeId = const.DataTypeId
 
-local HasTypeDefinition = "i=40"
-local HasProperty = "i=46"
-local HasComponent = "i=47"
-local Organizes = "i=35"
-local HasSubtype = "i=45"
-local HasEncoding = "i=38"
+local HasTypeDefinition <const> = "i=40"
+local HasProperty <const> = "i=46"
+local HasComponent <const> = "i=47"
+local Organizes <const> = "i=35"
+local HasSubtype <const> = "i=45"
+local HasEncoding <const> = "i=38"
 
-local BaseObjectTypeNodeId = "i=58"
-local BaseDataVariableType = "i=63"
-local RootNodeId = "i=84"
-local FolderTypeId = "i=61"
+local BaseObjectTypeNodeId <const> = "i=58"
+local BaseDataVariableType <const> = "i=63"
+local RootNodeId <const> = "i=84"
+local FolderTypeId <const> = "i=61"
 
-local PropertyTypeIdNodeId = "i=68"
+local PropertyTypeIdNodeId <const> = "i=68"
 
 local function createQualifiedName(name)
   if type(name) == "string" then
@@ -567,15 +567,15 @@ local function editPath(self, names)
   return newEditNode(self, node)
 end
 
-local function newNodeBase(node, model, nodes, base)
-  local obj = {
-    Node = node,
-    Attrs = node.Attrs,
-    Model = model,
-    Nodes = nodes,
-  }
-  setmetatable(obj, {__index=base})
-  return obj
+local function wrapper(base)
+  return function(node, model, nodes)
+    return setmetatable({
+      Node = node,
+      Attrs = node.Attrs,
+      Model = model,
+      Nodes = nodes
+    }, {__index = base})
+  end
 end
 
 local function getValues(self)
@@ -670,37 +670,14 @@ function Variable:setValueCallback(func)
   self.Node.Attrs.NodeCallback = func
 end
 
-newObject = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, Object)
-end
-
-newObjectType = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, ObjectType)
-end
-
-newVariable = function (node, model, nodes)
-  return newNodeBase(node, model, nodes, Variable)
-end
-
-newVariableType = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, VariableType)
-end
-
-newMethod = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, Method)
-end
-
-newReferenceType = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, ReferenceType)
-end
-
-newStructure = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, Structure)
-end
-
-newEnum = function(node, model, nodes)
-  return newNodeBase(node, model, nodes, Enum)
-end
+newObject = wrapper(Object)
+newObjectType = wrapper(ObjectType)
+newVariable = wrapper(Variable)
+newVariableType = wrapper(VariableType)
+newMethod = wrapper(Method)
+newReferenceType = wrapper(ReferenceType)
+newStructure = wrapper(Structure)
+newEnum = wrapper(Enum)
 
 newDataType = function(node, model, nodes)
   local info = nodes:getTypeInfo(node.Attrs.NodeId)

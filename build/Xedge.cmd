@@ -2,16 +2,10 @@
 setlocal
 pushd "%~dp0" || exit /b 1
 
-where /q zip.exe
-if ERRORLEVEL 1 (
-   echo Adding ..\tools\windows to path.
-   set "PATH=%~dp0..\tools\windows;%PATH%"
-)
-
-for %%i in (zip.exe bin2c.exe) do (
-   where /q %%i
-   if ERRORLEVEL 1 (
-      echo %%i not found in the path.
+set "PATH=%PATH%;%~dp0..\tools\windows"
+if not defined NO_BIN2C (
+   where /q bin2c.exe || (
+      echo bin2c.exe not found in the path.
       goto BuildFailed
    )
 )
@@ -74,26 +68,13 @@ if exist "..\..\..\LPeg" (
    echo ..\..\..\LPeg not found; Not Including LPeg
 )
 
-if /i "%MinifyXedgeZip%"=="yes" set "userResponse=y"
-if /i "%MinifyXedgeZip%"=="no" set "userResponse=n"
-if not defined userResponse set /p "userResponse=Do you want to minify the JS and CSS files (requires Node and npm) (y/n)? "
-if /i "%userResponse%"=="y" (
-   where /q npm
-   if ERRORLEVEL 1 (
-      echo npm not found in the path. Skipping minification.
-   ) else (
-      call npm install --silent || goto BuildFailed
-      call npm run minify-xedge || goto BuildFailed
-   )
-) else (
-   echo Minification skipped.
-)
-
-echo Creating the zip file
-call "%~dp0resource-zip.cmd" "../Xedge.zip" yes || goto BuildFailed
+call "%~dp0resource-zip.cmd" "../Xedge.zip" yes xedge || goto BuildFailed
 cd .. || goto BuildFailed
 if not defined NO_BIN2C (
    bin2c.exe -z getLspZipReader Xedge.zip XedgeZip.c || goto BuildFailed
+   if /i "%XEDGE_PRECOMPILE_LUA%"=="yes" (
+      type "%~dp0xedge-bytecode.h" >> XedgeZip.c || goto BuildFailed
+   )
    echo Copy the produced XedgeZip.c resource file to your build directory
 )
 echo Created %~dp0Xedge.zip

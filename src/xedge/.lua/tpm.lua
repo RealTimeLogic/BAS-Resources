@@ -42,7 +42,8 @@ local function initializeTPM(gpkey,upkey)
       if op.key and op.key ~= "ecc" then error("TPM can only create ECC keys",2) end
       local newOp={}
       for k,v in pairs(op) do newOp[k]=v end
-      newOp.rnd=PBKDF2(maxHash,"#$"..kname,upkey,5,1024)
+      -- ECC uses only the leading bytes, at most 76 for SECP521R1.
+      newOp.rnd=PBKDF2(maxHash,"#$"..kname,upkey,5,76)
       local key,err=createkey(newOp)
       if not key then return nil,err end
       keys[kname]=key
@@ -50,7 +51,7 @@ local function initializeTPM(gpkey,upkey)
    end
    local function tpmHaskey(kname) return keys[kname] and true or false end
    local function tpmSharkcert(kname,certdata) return sharkcert(certdata,tpmGetKey(kname)) end
-   require"acme/engine".setTPM{jwtsign=tpmJwtsign,keyparams=tpmKeyparams,
+   require"acme/_util".engine.setTPM{jwtsign=tpmJwtsign,keyparams=tpmKeyparams,
       createcsr=tpmCreatecsr,createkey=tpmCreatekey,haskey=tpmHaskey}
    local t={
       haskey=tpmHaskey, createkey=tpmCreatekey, createcsr=tpmCreatecsr,

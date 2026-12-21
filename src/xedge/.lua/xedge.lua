@@ -1,14 +1,14 @@
 require"wfs" -- Install function ba.create.wfs
 
 local function trim(s) return s:gsub("^%s*(.-)%s*$", "%1") end
-local sfind,ssub,sfmt=string.find,string.sub,string.format
+local sfmt=string.format
 local tinsert=table.insert
 local dtraceback=debug and debug.traceback or function(e) return e end
 local jencode,jdecode=ba.json.encode,ba.json.decode
 local startAcmeDns -- func
 local acmeRuntime,acmeIo,acmeClockReady,acmeMdns,acmeMdnsName
 local xedgeEvent -- = _XedgeEvent
-local smtp -- smtp settings, a table, used by sendmail
+local mail,resetMailLog={}
 local authRealm="Xedge"
 local ios,dio=ba.io(),ba.openio"disk"
 local noDiskCfg=false
@@ -34,10 +34,10 @@ local apps={}
 local registering={}
 local appsCfg=xcfg.apps
 local rw=require"rwfile"
-local Dns=require"acme/dns"
-local function acmeIdentity(config)
+local function acmeIdentity(config,portalOnly)
    if not config or not config.manualIdentity then
-      local value=Dns.identity()
+      local value=require"acme/_util".identity(nil,portalOnly)
+      if type(value)=="string" then return nil,value end
       if value then return value,value.portalUrl:sub(9) end
    end
    if config and config.portalUrl and config.zoneKey and config.secret then
@@ -53,7 +53,7 @@ local function acmeIdentity(config)
    end
 end
 do
-   local _,portal=acmeIdentity()
+   local _,portal=acmeIdentity(nil,true)
    xedge.portal,xedge.compiledPortal=portal,portal
 end
 
@@ -68,10 +68,6 @@ end)()
 
 local ioStat={mtime=fakeTime(),size=0,isdir=true}
 
-local function filePath(path,file)
-   return #path > 0 and path.."/"..file or file
-end
-
 local function setSecH(dir)
    dir:header{
       ["Content-Security-Policy"] = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline' blob:; connect-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; media-src 'self' https://simplemq.com; font-src 'self' data: https://cdn.jsdelivr.net; worker-src blob:;",
@@ -79,97 +75,110 @@ local function setSecH(dir)
    }
 end
 
--- A recursive directory iterator
-local function recDirIter(io,curPath,onDir)
-   local name
-   local co
-   local doDir
-   function doDir(path)
-      curPath=path
-      if onDir and #path > 0 then
-	 name=nil
-	 coroutine.yield()
-      end
-      for file,isdir in io:files(path, true) do
-	 if "." ~= file and ".." ~= file then
-	    if isdir then
-	       doDir(filePath(path,file))
-	       curPath=path
-	    else
-	       name=file
-	       coroutine.yield()
-	    end
-	 end
-      end
-   end
-   co=coroutine.create(
-     function()
-	doDir(curPath)
-	name=nil
-	curPath=nil
-	coroutine.yield()
-     end
-  )
-   return function()
-      coroutine.resume(co)
-      return curPath, name
-   end
-end
-
--- Pretty print app cfg table
-local function app2json(app)
-   local j= jencode(app):gsub("[{,]","%1\n   "):gsub("}","\n}")
-   return j
-end
-
--- Returns app's config table or default if not set
-local function getJsonAppCfg(ion)
-   local app=appsCfg[ion] or {}
-   app.running=apps[ion] and apps[ion].running or false
-   return app2json(app)
-end
-
-local function sendmail(m,s)
-   m = m or {}
-   s = s or smtp
-   if not s then return end
-   -- copy smtp settings to new table
-   local cfg={server=s.server,port=s.port}
-   if s.user and #s.user > 0 then
-      cfg.user=s.user
-      cfg.password=s.password
-      if s.connsec == "tls" then
-	 cfg.shark=ba.sharkclient()
-      elseif s.connsec == "starttls" then
-	 cfg.starttls=true
-	 cfg.shark=ba.sharkclient()
+-- A ZIP has a stable order. Replay only the completed prefix on failure,
+-- removing directories last, without storing a list of extracted paths.
+local function walk(io,action,out)
+   local done=0
+   local function visit(dir,undo)
+      local prefix=#dir>0 and dir.."/" or ""
+      for file,isdir in io:files(dir,true) do
+         if file~="." and file~=".." then
+            local path=prefix..file
+            if undo then
+               done=done-1
+               if isdir then
+                  if done>0 then visit(path,true) end
+                  out:rmdir(path)
+               else
+                  out:remove(path)
+               end
+               if done==0 then return end
+            else
+               if not isdir or out then
+                  local ok,err=action(path,isdir)
+                  if not ok then
+                     if out then err=sfmt("%s: %s",path,err) end
+                     error(err or path,0)
+                  end
+                  if out then done=done+1 end
+               end
+               if isdir then visit(path) end
+            end
+         end
       end
    end
-   -- Create send mail object
-   if not socket or not socket.mail then require"socket.mail" end
-   local mail=socket.mail(cfg)
-   -- Create send mail config object
-   cfg={}
-   for k,v in pairs(m) do
-      cfg[k]=v
+   local ok,err=pcall(visit,"")
+   if out then
+      -- A failed ZIP close still leaves its in-memory directory available.
+      local copied=ok
+      if copied then ok,err=pcall(io.close,io) end
+      if not ok and done>0 then pcall(visit,"",true) end
+      if not copied then pcall(io.close,io) end
    end
-   -- Set defaults so we can use sendmail without params.
-   cfg.from = m.from or s.email
-   cfg.to = m.to or s.email
-   cfg.subject = m.subject or xcfg.elog.subject or "Xedge"
-   if not m.body and not m.htmlbody and not m.txtbody then
-      cfg.body = "Xedge"
-   end
-   local ok,err=mail:send(cfg)
-   if not ok then log("Sending email to %s failed: %s",cfg.to,err) end
    return ok,err
 end
 
-function xedge.sendmail(op,cb)
-   ba.thread.run(function()
-      cb = "function" == type(cb) and cb or function() end
-      cb(sendmail(op))
+-- Pretty-print the virtual .appcfg file.
+local function getJsonAppCfg(ion)
+   local app=appsCfg[ion] or {}
+   app.running=apps[ion] and apps[ion].running or false
+   return (jencode(app):gsub("[{,]","%1\n   "):gsub("}","\n}"))
+end
+
+-- Sign-in and outbound mail have separate clients and setup tickets.
+local setup={}
+function setup.admin(cmd,t,first)
+   -- Only SSO setup may start in an unconfigured editor. A test never logs in.
+   first=first and not xedge.authenticator and not xcfg.openid and not next(xcfg.userdb)
+   local s=cmd:session(not not first)
+   if s and (first or s.xadmin and cmd:user()) and
+      (not t or s[t.slot]==t.key and cmd:user()==t.user) then return s end
+end
+
+function setup.begin(cmd,slot,id,client,cancel)
+   local t={id=id,client=client,user=cmd:user(),slot=slot,key=require"oauth2"._random()}
+   t.timer=ba.timer(function()
+      if t.busy then return true end
+      cancel(t)
    end)
+   if not t.timer:set(600000) then client:close() return nil,"Cannot start setup." end
+   cmd:session()[slot]=t.key
+   return t
+end
+
+-- Cache the sender and pending consent only. Settings handlers are transient.
+local function mailHandler(action)
+   return mail[action] or assert(xedge.aio:loadfile(".lua/xedge-mail.lua",_ENV))(
+      xcfg,saveCfg,setup,resetMailLog,trim,log,mail,action)
+end
+
+local function mailCommand(cmd,d)
+   if d.cmd=="mailauth" and (not xedge.registerapp or not xedge.authenticator) then
+      return cmd:json{err="Configure authentication and sign in first."}
+   end
+   return mailHandler(d.cmd)(cmd,d)
+end
+
+-- The private callback can only continue an existing administrator setup.
+function xedge.mailCallback(cmd)
+   if mail.callback then return mail.callback(cmd) end
+end
+
+local function queueMail(op,cb)
+   local settings=xcfg.smtp
+   local function send()
+      if not settings then return nil,"Email is not configured." end
+      if settings~=xcfg.smtp then return nil,"Email settings changed." end
+      return mailHandler("send")(op,settings)
+   end
+   if not ba.thread.run(function()
+      local ok,sent,err,retry=pcall(send)
+      if ok then cb(sent,err,retry) else cb(nil,"Cannot send email.") end
+   end) then cb(nil,"Cannot queue email.",true) end
+end
+
+function xedge.sendmail(op,cb)
+   queueMail(op,function(ok,err) if type(cb)=="function" then cb(ok,err) end end)
 end
 
 -- Returns a list of all plugin names, if any
@@ -195,36 +204,42 @@ xedge.sendErr=sendErr
 
 local elogInit --Func below called once by xedge.init
 do -- elog
-   local busy,tlConnected,msglist,msize,timer,flushing=false,false,{},0
-   local function flush(op, send2log)
-      if busy then return end
-      flushing=false
-      if timer then
-	 timer:cancel()
-	 timer=nil
+   local msglist,msize={},0
+   local tlConnected,timer,flushing,active,retry,due
+   resetMailLog=function()
+      if timer then timer:cancel() end
+      if retry then retry:cancel() end
+      timer,flushing,active,retry,due=nil,nil,nil,nil,nil
+      msglist,msize={},0
+   end
+
+   -- Detach one batch. Writes during delivery go into the next buffer.
+   local function flush(op,send2log)
+      if timer then timer:cancel() end
+      timer,flushing=nil,nil
+      if not msglist[1] then return end
+      if active and not send2log then due=due or op or {} return end
+      local body=table.concat(msglist,"\n")
+      msglist,msize,due={},0,nil
+      if send2log then return log("%s",body) end
+      local batch,remaining={body=body},3
+      for k,v in pairs(op or {}) do if k~="body" then batch[k]=v end end
+      active=batch
+      local function send()
+         if active~=batch then return end
+         queueMail(batch,function(ok,err,unsent)
+            if active~=batch then return end
+            if not ok and unsent and not batch.attach and remaining>0 then
+               remaining=remaining-1
+               retry=ba.timer(send)
+               if retry:set(10000,true) then return end
+            end
+            active,retry=nil,nil
+            if not ok then log("Email log delivery failed: %s",err or "unknown") end
+            if due then flush(due,tlConnected) end
+         end)
       end
-      local data=table.concat(msglist,"\n")
-      if #data > 0 then
-	 msglist={}
-	 if send2log then
-	    log("%s",data)
-	 else
-	    op=op or {}
-	    op.body,busy=data,true
-	    local send
-	    send=function()
-	       xedge.sendmail(op, function(ok,err)
-		  if not ok and "cannotconnect" == err and (#data+msize) < xcfg.elog.maxbuf then
-		     ba.timer(send):set(10000,true)
-		  else
-		     msize=0
-		     busy=false
-		  end
-	       end)
-	    end
-	    send()
-	 end
-      end
+      send()
    end
    xedge.eflush=flush
 
@@ -232,7 +247,7 @@ do -- elog
       if flushing then return end
       if timer then timer:cancel() end
       timer=ba.timer(function() flush(op) end)
-      timer:set(tmo)
+      if not timer:set(tmo) then flush(op) end
    end
 
    function xedge.elog(op,fmt,...)
@@ -240,15 +255,18 @@ do -- elog
       if cfg.enablelog and cfg.smtp and not tlConnected then
 	 local msg=sfmt(fmt, ...)
 	 if op.ts then msg = os.date("%H:%M: ",os.time())..msg end
-	 tinsert(msglist,msg)
-	 msize=msize+#msg
-	 if op.flush then
-	    setTimer(op,30000)
-	    flushing=true
-	 elseif timer then
-	    if msize > cfg.maxbuf then flush(op) end
-	 else
-	    setTimer(op,cfg.maxtime*3600000)
+         if active and msize>=cfg.maxbuf then
+            if not op.noTrace then log("%s",msg) end
+            return msg
+         end
+         tinsert(msglist,msg)
+         msize=msize+#msg+(#msglist>1 and 1 or 0)
+         if msize>=cfg.maxbuf then flush(op)
+         elseif op.flush then
+            setTimer(op,30000)
+            flushing=timer~=nil
+         elseif not timer and not due then
+            setTimer(op,cfg.maxtime*3600000)
 	 end
 	 return msg
       end
@@ -315,8 +333,7 @@ local function fn2info(fn, noapp)
    if fn:find"^https?://" then
       return ios.net,"net",fn
    end
-   local ix=sfind(fn, "/", 1, true)
-   local ion=ix and ssub(fn,1,ix-1) or fn
+   local ion,pn=fn:match("^([^/]*)/?(.*)$")
    local io=ios[ion]
    if not io then
       if noapp then return end
@@ -324,8 +341,7 @@ local function fn2info(fn, noapp)
       if not app then return end
       io=app.io
    end
-   local pn=ix and ssub(fn,ix+1,-1)
-   return io, ion, pn and #pn > 0 and pn or nil
+   return io,ion,#pn>0 and pn or nil
 end
 
 local function noopIO(cfg)
@@ -371,28 +387,22 @@ local function runOnUnload(pn,env,appenv)
       local ok, err = xpcall(func,errh)
       if not ok then sendErr("Stopping '%s' failed: %s",pn,err or "?") end
    end
-   local level=0
-   local function close(tab)
-      if level > 10 then return end
-      level=level+1
+   local function release(v) v:close() end
+   local function close(tab,level)
+      if level>10 then return end
       for _,v in pairs(tab) do
 	 if "table" == type(v) then
 	    if v.close then
-	       pcall(function() v:close() end)
+	       pcall(release,v)
 	    end
-	    if v ~= appenv and v ~= G and v ~= tab then close(v) end
+	    if v ~= appenv and v ~= G and v ~= tab then close(v,level+1) end
 	 elseif "userdata" == type(v) then
-	    pcall(function() v:close() end)
+	    pcall(release,v)
 	 end
       end
-      local ix=next(tab)
-      while ix do
-	 tab[ix]=nil
-	 ix=next(tab)
-      end
-      level=level-1
+      for k in next,tab do tab[k]=nil end
    end
-   close(env)
+   close(env,0)
    gc()
 end
 
@@ -429,8 +439,10 @@ do
       local app=apps[name]
       assert(app)
       if app.dir then app.dir:unlink() end
-      for n,env in pairs(app.envs) do runOnUnload(n,env,app.env) end
-      runOnUnload(".preload",app.env,app.env)
+      if app.env then
+         for n,env in pairs(app.envs) do runOnUnload(n,env,app.env) end
+         runOnUnload(".preload",app.env,app.env)
+      end
       local loader=ioT[app.io]
       if loader then
          for i,searcher in ipairs(package.searchers) do
@@ -469,11 +481,12 @@ end
 local function controlApp(name,appc,io,isStartup,pending)
    local ok,err=true,nil
    if apps[name] then stopApp(name) end
-   local env=setmetatable({io=io},{__index=G})
-   env.app=env
-   local app={io=io,env=env,envs={}}
+   local app={io=io}
    apps[name]=app
    if appc.running and (false ~= appc.autostart or not isStartup) then
+      local env=setmetatable({io=io},{__index=G})
+      env.app=env
+      app.env,app.envs=env,{}
       if appc.dirname then
 	 local dn,dom,dir=trim(appc.dirname),trim(appc.domainname or "")
 	 if #dom > 0 then
@@ -499,22 +512,17 @@ local function controlApp(name,appc,io,isStartup,pending)
 	 function env.appreq(n) return appreq(mT,env,n) end
 	 ok,err=loadAndRunLua(io,".preload", env)
       end
-      if not err then
-	 for path,fn in recDirIter(io,"") do
-	    if fn:find"%.xlua$" then
-	       ok,err=manageXLuaFile(#path == 0 and fn or path.."/"..fn,app)
-	       if not ok then break end
-	    else
-	       cnt = cnt+1
-	       if cnt > 100 then
-		  err=sfmt("Too many files in application '%s' (%s)",name,appc.url)
-		  break
-	       end
-	    end
-	 end
+      if ok then
+         ok,err=walk(io,function(fn)
+            if fn:find"%.xlua$" then return manageXLuaFile(fn,app) end
+            cnt=cnt+1
+            if cnt>100 then return nil,sfmt("Too many files in application '%s' (%s)",name,appc.url) end
+            return true
+         end)
       end
    end
-   if err then
+   if not ok then
+      err=tostring(err or name)
       sendErr("%s",err)
       if not appc.url:find"^https?://" then
 	 terminateApp(name,pending)
@@ -666,7 +674,7 @@ local function open(fn, mode)
 	 if fn:find(".DAV/", 1, true) then return true end -- do nothing
 	 data=trim(data)
 	 local cfg=#data > 0 and jdecode(data) or {running=false}
-	 return newOrUpdateApp(cfg or {},ion,ssub(fn,1, cfgIx-1))
+	 return newOrUpdateApp(cfg or {},ion,fn:sub(1,cfgIx-1))
       end
       local function x() return true end
       return {read=read,write=write,seek=x,flush=x,close=x}
@@ -683,7 +691,7 @@ local function open(fn, mode)
 	 if "w" == mode and pn:find"%.xlua$" then
 	    local app=apps[ion]
 	    if app then
-	       if apps[ion].running then
+	       if app.running then
 		  manageXLuaFile(pn,app)
 	       else
 		  log("parent app for %s not running!",pn)
@@ -698,48 +706,37 @@ local function open(fn, mode)
 end
 
 local function files(fn)
-   local cfg,name
+   local name
    local io,ion,pn=fn2info(fn)
    if not io then
       if 0 == #fn or "." == fn then
-	 local function appRead()
-	    name,io=next(apps,name)
-	    return name and true or false
-	 end
-	 local funcs
-	 funcs={
-	    read=function() name,io=next(ios,name)
-	       if name then return true end
-	       funcs.read=appRead
-	       return appRead()
-	    end,
-	    name=function() return name end,
-	    stat=function() return ioStat end
-	 }
-	 return funcs
+         local source=ios
+         local function read()
+            name=next(source,name)
+            if not name and source==ios then
+               source=apps
+               name=next(source)
+            end
+            return name~=nil
+         end
+         return {read=read,name=function() return name end,stat=function() return ioStat end}
       end
       return nil,"notfound" -- failed
    end
    if not io:stat(pn or "") then return nil,"notfound" end
    local ok,iter=pcall(io.files,io,pn or "",true)
    if not ok or not iter then return nil,"notfound" end
-   local fname,isdir,mtime,size=true
+   local st={}
    local function read()
-      if not fname or cfg then return false end
-      fname, isdir, mtime, size=iter()
-      if ".appcfg" == fname then fname, isdir, mtime, size=iter() end
-      if not fname then
-	 if not pn and appsCfg[ion] then
-	    cfg=getJsonAppCfg(ion)
-	    fname,isdir,mtime,size=".appcfg",false,fakeTime(),#cfg
-	    return true
-	 end
-	 return false
-      end
+      if not iter then return false end
+      repeat name,st.isdir,st.mtime,st.size=iter() until name~=".appcfg"
+      if name then return true end
+      iter=nil
+      if pn or not appsCfg[ion] then return false end
+      name,st.isdir,st.mtime,st.size=".appcfg",false,fakeTime(),#getJsonAppCfg(ion)
       return true
    end
-   local function stat() return {name=fname,isdir=isdir,mtime=mtime,size=size} end
-   return {read=read,name=function() return fname end,stat=stat}
+   return {read=read,name=function() return name end,stat=function() return st end}
 end
 
 local function stat(fn)
@@ -885,12 +882,12 @@ local function installOrSetAuth()
    if not next(xcfg.userdb) and not xcfg.openid then return end
    local ju=ba.create.jsonuser()
    local function setdb()
-      if next(xcfg.userdb) then
+      if next(xcfg.userdb) or xcfg.openid then
 	 -- Arg 'userdb' must be in jauthenticator format
 	 if ju:set(xcfg.userdb) then return true end
 	 log"Invalid user database. Authenticator not installed"
 	 xcfg.userdb={} -- reset
-      elseif not xcfg.openid then
+      else
 	 xedge.prd:unlink()
 	 tldir:setauth()
 	 xedge.appsd:setauth()
@@ -922,13 +919,14 @@ local function installOrSetAuth()
    return true
 end
 installAuth=installOrSetAuth
+setup.install=installOrSetAuth
 
 -- Load the settings code only at boot with SSO enabled or during setup.
 local sso={}
 local function openid(cmd,d)
    if sso.command then return sso.command(cmd,d) end
    if d and not xcfg.openid and not d.action and not d.client_id then return cmd:json{ok=true,data={}} end
-   return assert(xedge.aio:loadfile(".lua/xedge-sso.lua",_ENV))(sso,xcfg,saveCfg,cmd,d)
+   return assert(xedge.aio:loadfile(".lua/xedge-sso.lua",_ENV))(sso,xcfg,saveCfg,cmd,d,setup)
 end
 
 --Used by /rtl/login/
@@ -958,14 +956,10 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    ios=ba.io()
    ios.vm=nil
    -- Remove virtual disks from windows to prevent DAV lock if url=localhost
-   local t={}
    for name,io in pairs(ios) do
-      local xio
       local _,plat=io:resourcetype()
-      if "windows" == plat and not io:realpath"" then xio=ba.mkio(io,"/c/") end
-      t[name]=xio or io
+      if "windows" == plat and not io:realpath"" then ios[name]=ba.mkio(io,"/c/") or io end
    end
-   ios=t
    local resrdr=ba.create.resrdr(not _rtld and "rtl" or nil,127,aio)
    if not _rtld then --Backward compat.
       local jqdir=ba.create.dir()
@@ -989,13 +983,12 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    xcfg.acme=cfg.acme
    xcfg.revcon=xcfg.acme and xcfg.acme.revcon
    do
-      local _,portal=acmeIdentity(xcfg.acme)
+      local _,portal=acmeIdentity(xcfg.acme,true)
       xedge.portal=portal or xedge.compiledPortal
    end
    xcfg.smtp=cfg.smtp
    xcfg.openid=cfg.openid
    if "table" == type(cfg.elog) then  xcfg.elog=cfg.elog end
-   smtp=xcfg.smtp
    xcfg.userdb=cfg.userdb or {}
    rtld:insert(tldir)
    elogInit()
@@ -1027,6 +1020,7 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    dir404:insert()
    if dio or rwCfgFile then
       local function setUser(name,pwd)
+         if xcfg.openid and xcfg.openid.ssoOnly then return end
 	 pwd=xedge.ha1(name,pwd)
 	 xcfg.userdb[name]={pwd={pwd},roles={},maxusers=2}
 	 saveCfg()
@@ -1040,121 +1034,6 @@ local function xinit(aio,rwCfgFile,_tldir,_rtld,onAuth,_acmeIo)
    loadPlugins()
 end
 
-local function acmeSettings(data)
-   local current=xcfg.acme or {}
-   local private=data.sharkca == true or data.sharkca == "true"
-   local manual=data.manualIdentity == true or data.manualIdentity == "true"
-   local portal,key,secret=data.portalUrl or current.portalUrl,
-      data.zoneKey and #data.zoneKey > 0 and data.zoneKey or current.zoneKey,
-      data.secret and #data.secret > 0 and data.secret or current.secret
-   local production=current.production
-   if data.staging ~= nil then production=not (data.staging == true or data.staging == "true") end
-   local same=private == (current.sharkca and true or false) and manual == (current.manualIdentity and true or false) and portal == current.portalUrl and
-      key == current.zoneKey and secret == current.secret and (data.name or current.name) == current.name
-   return {email=data.email or current.email,name=data.name or current.name,sharkca=private,
-      caPem=private and (data.caPem or current.caPem) or nil,
-      revcon=not private and (data.revcon == true or data.revcon == "true"),production=production,
-      productionUrl=current.productionUrl,stagingUrl=current.stagingUrl,state=same and current.state or nil,
-      manualIdentity=manual,portalUrl=portal,zoneKey=key,secret=secret}
-end
-
-local function acmeResponse(data)
-   local current=xcfg.acme
-   local status=acmeRuntime and acmeRuntime:status()
-   local ready=false
-   for _,record in pairs(status and status.domains or {}) do
-      if record.expiresAt and record.expiresAt > os.time() then ready=true break end
-   end
-   data.portal=current and current.manualIdentity and current.portalUrl or
-      xedge.portal or current and current.portalUrl or xedge.compiledPortal or ""
-   data.compiledPortal,data.compiledIdentity=xedge.compiledPortal or "",xedge.compiledPortal and true or false
-   data.manualIdentity=current and current.manualIdentity and true or false
-   data.sharkcaAvailable=ba.createmdns and true or false
-   data.sharkca=current and current.sharkca or false
-   data.caPem=current and current.caPem or ""
-   data.name=data.name or current and current.name
-   data.staging=current and current.production == false or false
-   data.revcon=xcfg.revcon and true or false
-   data.reverseStatus=status and status.reverse or
-      {enabled=data.revcon,connected=false,status=0,connections=0}
-   data.certificateRetrying=status and status.retryPending or false
-   data.nameUnavailable=status and status.lastError and status.lastError.code == "name_unavailable" or false
-   local busy=status and (status.starting or status.retryPending or status.operation)
-   data.certificateWorking=(not acmeClockReady or busy) and true or false
-   data.certificateReady=ready and not data.certificateWorking
-   return data
-end
-
-local function deferredJson(response)
-   response=response:deferred()
-   return function(value)
-      local data=jencode(value)
-      response:setcontentlength(#data)
-      response:send(data)
-      response:close()
-   end
-end
-
-local acmeCmd={
-   isreg=function(_,data,response)
-      local send=deferredJson(response)
-      local status=acmeRuntime and acmeRuntime.challenge:status()
-      if not status or not status.enrolled then
-         send(acmeResponse{ok=true,isreg=false})
-         return
-      end
-      acmeRuntime:isRegistered(function(result,problem)
-         local rsp=acmeResponse{ok=true,isreg=result and true or false,
-            name=(result and result.name or status.name or ""):match"^[^%.]+",sockname=result and result.sockname,
-            email=xcfg.acme and xcfg.acme.email}
-         if problem then rsp.connectionError=problem.message or problem.code end
-         if not result then send(rsp) return end
-         acmeRuntime.challenge:getWan(function(value,wanProblem)
-            rsp.wan=value and value.ipAddress
-            if wanProblem then rsp.connectionError=wanProblem.message or wanProblem.code end
-            send(rsp)
-         end)
-      end)
-   end,
-   available=function(_,data,response)
-      local send=deferredJson(response)
-      local config=acmeSettings(data)
-      local identity=acmeIdentity(config)
-      if not identity then return send{err="SharkTrust is not configured"} end
-      local http,problem=acmeHttp(config)
-      if problem then return send{err=problem.message or problem.code} end
-      identity.http,identity.profile=http,config.sharkca and "sharkca-v1" or nil
-      local client,err=Dns.createClient(identity)
-      if not client then return send{err=err.message or err.code} end
-      client:isAvailable(data.name,function(result,problem)
-         client:close()
-         if not result then return send{err=problem and (problem.message or problem.code) or "Cannot check name"} end
-         send{ok=true,available=result.available,name=result.name}
-      end)
-   end,
-   auto=function(cmd,data,response)
-      local send=deferredJson(response)
-      local config=acmeSettings(data)
-      if type(config.name) ~= "string" or config.sharkca and not ba.createmdns or
-         not config.sharkca and type(config.email) ~= "string" then send{err="Invalid settings"} return end
-      local _,problem=acmeHttp(config)
-      if problem then send{err=problem.message or problem.code} return end
-      xcfg.acme,xcfg.revcon=config,config.revcon
-      if not saveCfg() then send{err="Cannot save ACME settings"} return end
-      closeAcme(function(_,err)
-         if err then acmeLog(true,"ACME cleanup: "..(err.message or err.code)) end
-         if not acmeClockReady then send{ok=true,pending=true} return end
-         startAcme(function(_,problem)
-            if problem and acmeRuntime and acmeRuntime:status().retryPending then
-               send{ok=true,pending=true,nameUnavailable=problem.code == "name_unavailable"}
-            else
-               send(problem and {err=problem.message or problem.code} or {ok=true})
-            end
-         end)
-      end)
-   end
-}
-
 function xedge.revcon(enable)
    if xcfg.acme and xcfg.acme.sharkca then return nil,{code="sharkca_reverse_unavailable"} end
    xcfg.revcon=enable and true or false
@@ -1165,14 +1044,6 @@ end
 
 function xedge.ha1(name,pwd,realm)
    return ba.crypto.hash"md5"(name)":"(realm or authRealm)":"(pwd)(true,"hex")
-end
-
--- Table 2 String. Designed for comparing two tables as strings.
-local function t2s(t)
-   local a={}
-   for k,v in pairs(t or {}) do tinsert(a,k) tinsert(a,v) end
-   table.sort(a)
-   return table.concat(a)
 end
 
 local function appIniErr(name,err)
@@ -1187,22 +1058,32 @@ local function execConfig(io)
    end
 end
 
-local function getCfg(io,ion)
-   local app = io and apps[ion]
-   if app then
-      return app,(appsCfg[ion] or app) -- appsCfg[ion] not set for aux apps (Ref-AUX1)
+local function appPath(cmd,data)
+   if not data.fn then return end
+   local io,ion,pn=fn2info(data.fn)
+   local app=io and apps[ion]
+   local cfg=app and (appsCfg[ion] or app)
+   local dir=cfg and cfg.dirname
+   pn=pn or ""
+   local url=dir and (#dir>0 and sfmt("/%s/%s",dir,pn) or "/"..pn)
+   if data.cmd=="pn2info" then
+      if not app then return cmd:json{ok=true} end
+      return cmd:json{ok=true,isapp=true,running=app.running,lsp=not not dir,
+         url=dir and not pn:find"%.xlua$" and url}
    end
+   if dir and cfg.running then
+      return cmd:json{ok=true,url=cfg.domainname and sfmt("http://%s/%s",cfg.domainname,pn) or url}
+   end
+   cmd:json{err=cfg and (cfg.running and "'LSP App' not enabled" or "App not running") or "App not found"}
 end
-
 
 -- Used by command.lsp via xedge.command()
 local commands={
 
    acme=function(cmd,data,response)
-      local f=acmeCmd[data.acmd]
-      if not f then return cmd:json{err="Unknown acmd"} end
-      if not acmeIo then return cmd:json{err="No IO"} end
-      return f(cmd,data,response)
+      local function live() return acmeRuntime,acmeClockReady end
+      return assert(xedge.aio:loadfile(".lua/xedge-acme.lua",_ENV))(
+         cmd,data,response,xcfg,xedge,acmeIo and live,acmeIdentity,acmeHttp,saveCfg,closeAcme,acmeLog,startAcme)
    end,
    getconfig=function(cmd,_)
       local cfg={apps=appsCfg}
@@ -1243,6 +1124,10 @@ local commands={
    end,
    credentials=function(cmd,data)
       if data.name then
+         if cmd:method()~="POST" then return cmd:senderror(405) end
+         if sso.busy or xcfg.openid and xcfg.openid.ssoOnly then
+            return cmd:json{err="Local credential changes are disabled."}
+         end
          if data.name=="" or not data.pwd then return cmd:json{err="Enter an administrator name."} end
          local old=xcfg.userdb[data.name]
 	 if #data.pwd > 0 then
@@ -1251,6 +1136,10 @@ local commands={
 	 else
             if xcfg.openid and xcfg.openid.account==data.name then
                return cmd:json{err="Unlink this administrator from SSO first."}
+            end
+            if not sso.current and (xcfg.openid or xcfg.smtp and xcfg.smtp.provider) and old and
+               next(xcfg.userdb)==data.name and not next(xcfg.userdb,data.name) then
+               return cmd:json{err="Verify SSO or disconnect OAuth mail before removing the last administrator."}
             end
 	    xcfg.userdb[data.name]=nil -- delete
 	 end
@@ -1264,29 +1153,7 @@ local commands={
       local name = next(xcfg.userdb) or ""
       cmd:json{ok=true,data={name=name}}
    end,
-   pn2url=function(cmd,data)
-      if data.fn then
-	 local io,ion,pn=fn2info(data.fn)
-	 local app,cfg=getCfg(io,ion)
-	 if cfg and cfg.running and cfg.dirname then
-	    cmd:json{ok=true,url=cfg.domainname and sfmt("http://%s/%s",cfg.domainname,pn) or (
-	       #cfg.dirname > 0 and sfmt("/%s/%s",cfg.dirname,pn) or "/"..pn)}
-	 end
-	 local emsg= cfg and (cfg.running and "'LSP App' not enabled" or "App not running") or "App not found"
-	 cmd:json{err=emsg}
-      end
-   end,
-   pn2info=function(cmd,data)
-      if data.fn then
-	 local io,ion,pn=fn2info(data.fn)
-	 local app,cfg=getCfg(io,ion)
-	 if app then
-	    cmd:json{ok=true,isapp=true,running=app.running,lsp=cfg.dirname and true or false,
-	       url=cfg.dirname and not pn:find"%.xlua$" and (#cfg.dirname > 0 and sfmt("/%s/%s",cfg.dirname,pn) or "/"..pn)}
-	 end
-	 cmd:json{ok=true} -- not an app, but rsp must be OK
-      end
-   end,
+   pn2url=appPath,pn2info=appPath,
    run=function(cmd,data)
       if data.fn then
 	 local _,ion,pn=fn2info(data.fn)
@@ -1295,59 +1162,12 @@ local commands={
 	 cmd:json{ok=true}
       end
    end,
-   smtp=function(cmd,d)
-      local rsp={ok=true}
-      local ecfg=xcfg.elog
-      d.cmd=nil
-      if next(d) then -- not empty
-	 for k,v in pairs(d) do d[k]=trim(v) end
-	 local old=t2s(smtp)
-	 local newsmtp=d
-	 local new=t2s(newsmtp)
-	 if old ~= new or not ecfg.smtp then
-	    local settingsOK
-	    if #d.server > 4 and #d.connsec > 0 and #d.password > 3 and
-	       #d.email > 4 and tonumber(d.port) and #d.user > 2 then
-	       log("Sending test email to %s",d.email)
-	       rsp.ok,rsp.err=sendmail({body="Test email"}, newsmtp)
-	       settingsOK=true
-	    else
-	       rsp.ok=true
-	    end
-	    if rsp.ok then
-	       log(settingsOK and "SMTP settings OK" or "Disabling SMTP")
-	       xcfg.smtp=d
-	       smtp=xcfg.smtp
-	       if settingsOK then
-		  ecfg.smtp=true
-	       else
-		  ecfg.smtp=false
-	       end
-	       saveCfg()
-	    end
-	 end
-      else
-	 for k in pairs(smtp or {}) do rsp[k]=smtp[k] end
-	 for k in pairs(ecfg or {}) do rsp[k]=ecfg[k] end
-      end
-      cmd:json(rsp)
-   end,
+   mailauth=mailCommand,smtp=mailCommand,elog=mailCommand,
    openid=openid,
    logout=function(cmd)
       if cmd:method()~="POST" then return cmd:senderror(405) end
       cmd:logout()
       cmd:json{ok=true}
-   end,
-   elog=function(cmd,d)
-      local maxbuf,maxtime = math.tointeger(d.maxbuf), math.tointeger(d.maxtime)
-      if maxbuf and maxtime then
-	 local ecfg=xcfg.elog
-	 ecfg.maxbuf,ecfg.maxtime,ecfg.enablelog=maxbuf,maxtime,("true"==d.enablelog)
-	 local s=trim(d.subject)
-	 ecfg.subject = #s > 0 and s or "Xedge Log"
-	 saveCfg()
-	 cmd:json{ok=true}
-      end
    end,
    execLua=function(cmd,d)
       local f,err = load(d.code or "","LuaShell","t",G)
@@ -1373,87 +1193,9 @@ local commands={
       cmd:abort()
    end,
    startApp=function(cmd,d)
-      local ioname,x=mako and "home" or "disk"
-      local dio,zipname=ba.openio(ioname),d.name
-      local dname=zipname and zipname:match"(.-)%.zip$"
-      if not dname or (dio:stat(dname) and "false" == d.deploy) then
-	 cmd:json{ok=false,err="Invalid params"}
-      end
-      local zio,err=ba.mkio(dio,zipname)
-      if zio then
-	 local function mkdir(io,dname)
-	    if io:stat(dname) then return true end
-	    return io:mkdir(dname)
-	 end
-	 local api,io,name,info
-	 if "false" == d.deploy then
-	    x,err=mkdir(dio,dname)
-	    if x then io,err=ba.mkio(dio,dname) end
-	    if io then
-	       for path,name in recDirIter(zio,"",true) do
-		  if not name then
-		     x,err=mkdir(io,path)
-		     if not x then err=sfmt("%s: %s",path,err) break end
-		  else
-		     local fname=filePath(path,name)
-		     x,err=rw.file(zio,fname)
-		     if x then x,err=rw.file(io,fname,x) end
-		     if not x then err=sfmt("%s: %s",fname,err) break end
-		  end
-	       end
-	    end
-	    if not x then
-	       cmd:json{ok=false,err=sfmt("Cannot unpack %s: %s",zipname,err)}
-	    end
-	    zio:close()
-	    dio:remove(zipname)
-	    name=dname
-	 else
-	    io,name=zio,zipname
-	 end
-	 local nc={name=name,url=sfmt("%s/%s",ioname,name)}
-	 err=nil
-	 api,x=execConfig(io)
-	 if api then
-	    nc.name = "string" == type(api.name) and api.name or name
-	    nc.running,nc.autostart = api.autostart,api.autostart
-	    nc.dirname = "string" == type(api.dirname) and api.dirname
-	    nc.startprio=api.startprio
-	 else
-	    if x then err=appIniErr(name,"string" == type(x) or "failed") end
-	    api={}
-	 end
-	 local newApp=true
-	 local url=sfmt("%s/%s",ioname,zipname)
-	 for _,cfg in pairs(appsCfg) do
-	    if cfg.url == url then
-	       if zipname == name then -- depl
-		  newApp=false
-		  local running=cfg.running
-		  cfg.running=false
-		  newOrUpdateApp(cfg,cfg.name,url)
-		  appsCfg[cfg.name].running=running
-		  if api.upgrade then
-		     x,info=pcall(api.upgrade,io)
-		     if not x then err=appIniErr(name,info) end
-		  end
-		  if running then manageApp(cfg.name) end
-	       else -- non-depl.
-		  terminateApp(cfg.name,true)
-	       end
-	       break
-	    end
-	 end
-	 if newApp then
-	    if api.install then
-	       x,info=pcall(api.install,io)
-	       if not x then err=appIniErr(name,info) end
-	    end
-	    newOrUpdateApp(nc,ioname,url)
-	 end
-	 cmd:json{ok=not err,upgrade=not newApp,err=err,info=info or ""}
-      end
-      cmd:json{ok=false,err=sfmt("Cannot open %s: %s",zipname,err)}
+      local install=xedge.aio:loadfile(".lua/xedge-install.lua",_ENV)
+      if not install then return cmd:json{ok=false,err="Cannot load application installer"} end
+      return install(cmd,d,walk,execConfig,appIniErr,appsCfg,manageApp,terminateApp,newOrUpdateApp)
    end
 }
 
@@ -1564,16 +1306,23 @@ function xedge.command(cmd,response)
 end
 
 loadPlugins=function()
-   local xf=rw.file
    for _,n in ipairs(lsPlugins"lua") do
       local ok
-      local f,e=load(xf(xedge.aio,n),n,"bt",_ENV)
+      local f,e=xedge.aio:loadfile(n,_ENV)
+      -- A dumped function with no upvalues cannot take an environment via loadfile.
+      if not f and e=="loaded chunk does not have an upvalue" then
+         local bin=rw.file(xedge.aio,n)
+         if bin then f,e=load(bin,n,"b",_ENV) end
+      end
       if f then ok,e=pcall(f,commands) end
       if not ok then sendErr("Plugin error: %s",e) end
    end
 end
 
 local function onunload()
+   resetMailLog()
+   if mail.cancel then mail.cancel() end
+   if mail.current then mail.current.client:close() end
    if sso.cancel then sso.cancel() end
    if sso.current then sso.current.close() end
    closeAcme()
@@ -1587,8 +1336,10 @@ local function configFile(io,name)
    return function(data)
       local ok,err
       if not data then
-         if not io:stat(name) and io:stat(bak) then io:rename(bak,name) end
          data,err=rw.file(io,name)
+         if not data and not io:stat(name) and io:stat(bak) and io:rename(bak,name) then
+            data,err=rw.file(io,name)
+         end
          log("Configuration file: %s: %s",io:realpath(name),data and "loaded" or err)
          return data
       end

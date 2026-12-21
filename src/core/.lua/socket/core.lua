@@ -99,10 +99,7 @@ function ix:sockname()
    return self.s:sockname()
 end
 
-function ix:getsockname()
-   if not self.s then return nil,bas2SockErr() end
-   return self.s:sockname()
-end
+ix.getsockname = ix.sockname
 
 function ix:upgrade(shark)
    if not self.s then return nil,bas2SockErr() end
@@ -128,10 +125,7 @@ function ix:peername()
    return self.s:peername()
 end
 
-function ix:getpeername()
-   if not self.s then return nil,bas2SockErr() end
-   return self.s:peername()
-end
+ix.getpeername = ix.peername
 
 function ix:getstats()
    return self.received,self.sent,self.age

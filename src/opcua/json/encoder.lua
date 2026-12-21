@@ -1,11 +1,9 @@
 local compat = require("opcua.compat")
 local n = require("opcua.node_id")
 local tools = require("opcua.tools")
-local const = require("opcua.const")
 local StatusCode = require("opcua.status_codes")
 local tins = table.insert
 
-local VariantType = const.VariantType
 local BadEncodingError = StatusCode.BadEncodingError
 
 local enc={}
@@ -15,48 +13,22 @@ function enc.bit(--[[self, num, size]])
   error("not implemented")
 end
 
-function enc:int8(val)
-  if self.bits_count ~= 0 then
+local function integer(lo, hi, byte)
+  return function(self, v)
+    if (byte and self.bits_count ~= 0) or type(v) ~= "number" or v < lo or v > hi then
       error(BadEncodingError)
+    end
+    self:jsPushValue(v)
   end
-
-  if type(val) ~= "number" or val < -128 or val > 127  then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
 end
 
-function enc:uint8(val)
-  if self.bits_count ~= 0 then
-      error(BadEncodingError)
-  end
-  if type(val) ~= "number" or val < 0 or val > 255 then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
-end
-
-function enc:int16(val)
-  if type(val) ~= "number" or val < -32768 or val > 32767 then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
-end
-
-function enc:uint16(val)
-  if type(val) ~= "number" or val < 0 or val > 65535 then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
-end
-
-function enc:int32(val)
-  if type(val) ~= "number" or val < -2147483648 or val > 2147483647 then
-    error(BadEncodingError)
-  end
-
-  self:jsPushValue(val)
-end
+enc.int8 = integer(-128, 127, true)
+enc.uint8 = integer(0, 255, true)
+enc.int16 = integer(-32768, 32767)
+enc.uint16 = integer(0, 65535)
+enc.int32 = integer(-2147483648, 2147483647)
+enc.int64 = integer(math.mininteger, math.maxinteger)
+enc.uint64 = integer(0, math.maxinteger)
 
 function enc:uint32(val)
   if type(val) ~= "number" or val < 0 or val > 4294967295 then
@@ -64,21 +36,6 @@ function enc:uint32(val)
   end
 
   self:jsPushValue(val & 0xFFFFFFFF)
-end
-
-function enc:int64(val)
-  if type(val) ~= "number" or val < math.mininteger or val > math.maxinteger then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
-end
-
-function enc:uint64(val)
-  if type(val) ~= "number" or val < 0 or val > math.maxinteger then
-    error(BadEncodingError)
-  end
-
-  self:jsPushValue(val)
 end
 
 function enc:float(val)
@@ -89,12 +46,7 @@ function enc:float(val)
   self:jsPushValue(val)
 end
 
-function enc:double(val)
-  if type(val) ~= "number" then
-    error(BadEncodingError)
-  end
-  self:jsPushValue(val)
-end
+enc.double = enc.float
 
 function enc:boolean(v)
   if type(v) == 'boolean' then
@@ -112,14 +64,22 @@ function enc.array(_, val)
   -- self:pushValue(v)
 end
 
+local function escape(ch)
+  return string.format("\\u%04x", ch:byte())
+end
+
 function enc:string(v)
   if v ~= nil then
+    if type(v) == "string" then
+      v = v:gsub('[%z\1-\31"\\]', escape)
+    end
     self:jsPushValue(v, true)
   else
     self:jsPushValue("null")
   end
 end
 
+enc.xmlElement = enc.string
 enc.char = enc.uint8
 enc.byte = enc.uint8
 enc.sbyte = enc.int8
@@ -311,60 +271,10 @@ end
 enc.expandedNodeId = enc.nodeId
 
 function enc:variant(v, model)
-  local encFunc
   local vt = v.Type
 
-  if vt == VariantType.Boolean then
-    encFunc = self.boolean
-  elseif vt == VariantType.SByte then
-    encFunc = self.sbyte
-  elseif vt == VariantType.Byte then
-    encFunc = self.byte
-  elseif vt == VariantType.Int16 then
-    encFunc = self.int16
-  elseif vt == VariantType.UInt16 then
-    encFunc = self.uint16
-  elseif vt == VariantType.Int32 then
-    encFunc = self.int32
-  elseif vt == VariantType.UInt32 then
-    encFunc = self.uint32
-  elseif vt == VariantType.Int64 then
-    encFunc = self.int64
-  elseif vt == VariantType.UInt64 then
-    encFunc = self.uint64
-  elseif vt == VariantType.Float then
-    encFunc = self.float
-  elseif vt == VariantType.Double then
-    encFunc = self.double
-  elseif vt == VariantType.String then
-    encFunc = self.string
-    elseif vt == VariantType.DateTime then
-    encFunc = self.dateTime
-  elseif vt == VariantType.Guid then
-    encFunc = self.guid
-  elseif vt == VariantType.ByteString then
-    encFunc = self.byteString
-  elseif vt == VariantType.XmlElement then
-    encFunc = self.xmlElement
-  elseif vt == VariantType.NodeId then
-    encFunc = self.nodeId
-  elseif vt == VariantType.ExpandedNodeId then
-    encFunc = self.expandedNodeId
-  elseif vt == VariantType.StatusCode then
-    encFunc = self.statusCode
-  elseif vt == VariantType.QualifiedName then
-    encFunc = self.qualifiedName
-  elseif vt == VariantType.LocalizedText then
-    encFunc = self.localizedText
-  elseif vt == VariantType.ExtensionObject then
-    encFunc = self.extensionObject
-  elseif vt == VariantType.DataValue then
-    encFunc = self.dataValue
-  elseif vt == VariantType.Variant then
-    encFunc = self.variant
-  elseif vt == VariantType.DiagnosticInfo then
-    encFunc = self.diagnosticInfo
-  else
+  local encFunc = tools.variantMethod(self, vt)
+  if not encFunc then
     for _,_ in pairs(v) do
       error(BadEncodingError)
     end

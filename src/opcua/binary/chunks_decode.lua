@@ -12,13 +12,13 @@ local traceI = trace.inf
 local traceD = trace.dbg
 local fmt = string.format
 
-local HeaderSize = 8
-local BadTcpMessageTypeInvalid = 0x807E0000
-local BadTcpMessageTooLarge = 0x80800000
-local BadCommunicationError = 0x80050000
-local BadInternalError = 0x80020000
-local BadSecurityChecksFailed = 0x80130000
-local BadDecodingError = 0x80070000
+local HeaderSize <const> = 8
+local BadTcpMessageTypeInvalid <const> = 0x807E0000
+local BadTcpMessageTooLarge <const> = 0x80800000
+local BadCommunicationError <const> = 0x80050000
+local BadInternalError <const> = 0x80020000
+local BadSecurityChecksFailed <const> = 0x80130000
+local BadDecodingError <const> = 0x80070000
 
 
 local ch = {}

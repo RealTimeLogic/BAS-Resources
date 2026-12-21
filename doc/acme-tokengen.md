@@ -1,84 +1,63 @@
-# ACME Token Generator Design
+# ACME token generator design
 
-The generated `tokengen` C module lets Lua calculate a request proof without
-returning the zone secret to Lua. Under the
-[SharkTrust protocol](../../../GIT-repos/SharkTrustEx/doc/SharkTrust-Protocol.md),
-C returns **32 binary bytes** from `proof(message)`. Lua converts these bytes
-to **43 characters of unpadded base64url** and sends that text in the
-`X-SharkTrust-Proof` HTTP header over HTTPS.
+When a device asks SharkTrust for a name such as `controller-17`,
+the portal checks a proof that the device belongs to your zone.
+The generated `tokengen` module creates that proof without giving
+Lua the zone secret.
 
-There is a separate conversion for the zone key: `info()` returns it as
-**32 binary bytes**, and Lua converts it to **64 lowercase hexadecimal
-characters**. The zone key, zone secret, request proof, and device credential
-are different values.
+For automatic certificates, start with
+[Mako Server's built-in SharkTrust identity](https://realtimelogic.com/ba/doc/en/Mako.html#opacme-embedded)
+or [Xedge certificate settings](https://realtimelogic.com/ba/doc/en/Xedge.html#cert).
+For your own host, start with the [Automatic Certificate Management Environment (ACME) examples](https://realtimelogic.com/ba/doc/en/lua/acme.html#examples).
+The details below explain how the token generator works with the client.
 
-## Lua Interface
+## Lua interface
 
-`require "tokengen"` returns a Lua table for the loadable C module. An embedded
-build registers the same interface as `etokengen`. The client tries
-`etokengen` first, then `tokengen`.
+The [Lua client](../src/core/.lua/acme/dns.lua) tries the embedded
+`etokengen` module first, then the loadable `tokengen` module. Both
+provide the same two functions.
 
-| Call | Arguments | Synchronous return values |
+| Call | What Lua receives | What the client sends |
 | --- | --- | --- |
-| `info()` | None. | Two Lua strings: the compiled portal/zone host name, without `https://`, and the 32-byte binary zone key. |
-| `proof(message)` | Required string containing the exact bytes to authenticate, including any NUL bytes. | One 32-byte binary Lua string containing HMAC-SHA-256 of the message. |
+| `info()` | The portal host name without `https://` and the 32-byte zone key | The zone key as 64 lowercase hexadecimal characters in `X-SharkTrust-Zone-Key` for availability checks and registration. |
+| `proof(message)` | A 32-byte binary message authentication code (HMAC-SHA-256) | The proof as 43 unpadded base64url characters in `X-SharkTrust-Proof`. |
 
-Binary Lua strings can contain zero bytes. These C functions use
-`lua_pushlstring()` with explicit lengths, so no bytes are lost at a NUL.
-There is no secret-getter function. Invalid arguments to `proof()` raise a
-Lua error rather than returning `nil, error`.
+See [how the client selects an identity](https://realtimelogic.com/ba/doc/en/lua/acme.html#dns_identity).
+The generated C code disguises the secret, but the compiled program
+still contains the data needed to recover it. Protect the firmware
+and control who can access it.
 
-## Proof Key Derivation
+## Proof key derivation
 
-The generated C reconstructs the embedded zone secret from XOR-obfuscated
-data. It forms the secret's 64 **uppercase ASCII hexadecimal characters** and
-derives a 32-byte key:
+If you supply your own `proof` function, follow the
+[host proof callback example](https://realtimelogic.com/ba/doc/en/lua/acme.html#sharktrust_proof).
+It shows how to derive the key and which values to pass as text or binary.
+Return the raw 32 bytes synchronously. The client handles the encoding.
 
-```text
-# Key derivation used by both the generated C and a host-provided Lua proof callback.
-proofKey = PBKDF2-HMAC-SHA-256(
-    password   = uppercase ASCII hexadecimal zone secret,
-    salt       = binary zone key (32 bytes),
-    iterations = 1000,
-    length     = 32 bytes
-)
-proofBytes = HMAC-SHA-256(proofKey, message)
-```
+## Request construction and encoding
 
-The password input is the 64-character secret representation, not its
-32-byte hexadecimal-decoded value. The salt is the decoded zone key.
-PBKDF2 is the password-based key derivation function; HMAC is a keyed
-message authentication code. Here the starting secret is randomly generated.
+The [SharkTrust client](https://realtimelogic.com/ba/doc/en/lua/acme.html#sharktrust)
+builds the message for you. The portal checks the exact bytes it receives,
+so even a change in spacing can invalidate the proof. Keep the request
+body unchanged and preserve every zero byte.
 
-`proof()` returns only `proofBytes`. It does not return the secret or the
-derived key. The generated C calls `memset()` on its temporary secret/key/proof
-buffers after use. Its embedded-secret protection is obfuscation, not hardware-backed
-secret storage; the reconstruction data remains in the generated code.
+Join the fields in each row with one zero byte between them. Use
+lowercase hexadecimal text for the zone key and device credential.
 
-## Request Construction and Encoding
-
-The client first JSON-encodes the body. It prefixes those exact bytes with
-the operation context, then passes the resulting string to `proof()`.
-
-In this table, `||` means byte concatenation, `NUL` means one zero byte,
-`zoneKeyHex` is the 64-character lowercase zone key, and `credentialHex` is
-the 64-character lowercase device credential returned during registration.
-`body` is the exact encoded JSON string sent as the POST body.
-
-| Operation | String passed to `proof()` |
+| Request | Fields in order |
 | --- | --- |
-| Check name availability | `"SHARKTRUST-AVAILABLE" || NUL || zoneKeyHex || NUL || body` |
-| Register device | `"SHARKTRUST-REGISTER" || NUL || zoneKeyHex || NUL || body` |
-| Enrolled-device POST command | `"SHARKTRUST-DEVICE" || NUL || credentialHex || NUL || body` |
-| Reverse-connection GET | `"SHARKTRUST-DEVICE" || NUL || credentialHex || NUL` (no body) |
+| Check a name | `SHARKTRUST-AVAILABLE`, zone key, request body |
+| Register | `SHARKTRUST-REGISTER`, zone key, request body |
+| Send a command after registration | `SHARKTRUST-DEVICE`, device credential, request body |
+| Open a reverse connection | `SHARKTRUST-DEVICE`, device credential, empty final field (keep the trailing zero byte) |
 
-Lua then calls `ba.b64urlencode(proofBytes)`. This changes the representation
-from binary to header-safe text. It does not encrypt the proof or hash it
-again. Base64url uses `-` and `_` in place of ordinary base64's `+` and `/`,
-and omits `=` padding. The 32-byte proof becomes 43 characters.
+After [registration](https://realtimelogic.com/ba/doc/en/lua/acme.html#sharktrust_enroll),
+the device sends `Authorization: Bearer <credentialHex>` in place of
+the zone-key header. It still sends a proof with every request.
+Use HTTPS and keep these headers out of logs.
 
-This shortened example constructs an availability request's body and headers;
-it does not send a network request:
+<details>
+<summary>See how Lua prepares a name availability request</summary>
 
 ```lua
 local tg = require "tokengen" -- Use "etokengen" for the embedded module.
@@ -98,37 +77,12 @@ local headers = {
 -- Do not re-encode the JSON after calculating its proof or log these headers.
 ```
 
-All local values in this example are strings except `tg` and `headers`, which
-are tables. For enrolled-device requests, Lua replaces the zone-key header
-with `Authorization: Bearer <credentialHex>`. The credential remains hex text;
-it is not base64url-encoded. The request still needs the zone-secret-derived
-proof, so the device credential alone is insufficient for authentication.
+</details>
 
-The portal decodes the proof header to 32 bytes, derives the same proof key,
-recalculates the HMAC over the context and received body bytes, and compares
-the binary values in constant time. HTTPS provides encryption in transit.
-Neither the zone secret nor the derived proof key is transmitted.
+## Local registration identity
 
-## Local Registration Identity
-
-At client creation, Lua also calls `proof("SHARKTRUST-IDENTITY\0" .. zoneKeyHex)`.
-It hashes the concatenation of `zoneKeyHex` and those 32 proof bytes with
-SHA-256, then base64url-encodes that digest to form `zoneIdentity`.
-This string binds saved registration to its configured identity. It is local
-state, not an additional encoding step for `X-SharkTrust-Proof` and not a
-field sent in the normal portal request.
-
-## Source references
-
-- [Generated C template](../../../GIT-repos/SharkTrustEx/www/.lua/www/zones/cgen.html):
-  `deriveZoneProofKey`, `calculateProof`, `zoneInfo`, and module registration.
-- [Lua client](../src/core/.lua/acme/dns.lua): `identity`, `createClient`,
-  `post`, `zonePost`, `devicePost`, and `startReverse`.
-- [Portal verification](../../../GIT-repos/SharkTrustEx/www/.lua/SharkTrust.lua):
-  `verifyProof`, `zoneAuthentication`, and `deviceAuthentication`.
-- [Portal key derivation](../../../GIT-repos/SharkTrustEx/www/.lua/PBKDF2Cache.lua)
-  and [protocol specification](../../../GIT-repos/SharkTrustEx/doc/SharkTrust-Protocol.md).
-
-## Related Design
-
-The [ACME mini DNS client proposal](../development/ACME-mini-DNS-proposal.md#calcproofmessage-contract-and-host-implementations) specifies a separate host-supplied proof interface. Its proposed integration is outside the scope of this token generator specification.
+The client uses `zoneIdentity` to check that a saved registration belongs
+to the selected zone. It combines the zone key text with the binary proof
+of `"SHARKTRUST-IDENTITY\0" .. zoneKeyHex`, hashes the result with SHA-256
+and encodes it as base64url. This value stays on the device.
+See [how registration data is stored](https://realtimelogic.com/ba/doc/en/lua/acme.html#dns-store).

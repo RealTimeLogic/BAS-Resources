@@ -17,24 +17,24 @@ local collectgarbage=collectgarbage
 local assert=assert
 local setmetatable=setmetatable
 
-local MsgInit = 1
-local MsgConnect = 2
-local MsgConnack = 3
-local MsgSubscribe = 4
-local MsgSuback = 5
-local MsgCreate = 6
-local MsgCreateAck = 7
-local MsgPublish = 8
-local MsgUnsubscribe = 9
-local MsgDisconnect = 11
-local MsgPing = 12
-local MsgPong = 13
-local MsgObserve = 14
-local MsgUnobserve = 15
-local MsgChange = 16
-local MsgCreateSub = 17
-local MsgCreateSubAck = 18
-local MsgPubFrag = 19
+local MsgInit <const> = 1
+local MsgConnect <const> = 2
+local MsgConnack <const> = 3
+local MsgSubscribe <const> = 4
+local MsgSuback <const> = 5
+local MsgCreate <const> = 6
+local MsgCreateAck <const> = 7
+local MsgPublish <const> = 8
+local MsgUnsubscribe <const> = 9
+local MsgDisconnect <const> = 11
+local MsgPing <const> = 12
+local MsgPong <const> = 13
+local MsgObserve <const> = 14
+local MsgUnobserve <const> = 15
+local MsgChange <const> = 16
+local MsgCreateSub <const> = 17
+local MsgCreateSubAck <const> = 18
+local MsgPubFrag <const> = 19
 
 local function noop() end
 
@@ -1169,7 +1169,7 @@ local function create(op)
    return setmetatable(env,B)
 end
 
-return {
+local M={
    create=create,
    isSMQ=function(request)
       return (request:header"Sec-WebSocket-Key" or request:header"SimpleMQ")
@@ -1178,3 +1178,6 @@ return {
    pfmt=pfmt,
    assertfunc=assertfunc
 }
+-- BAS accepts both spellings but require caches them separately.
+package.loaded["smq.hub"],package.loaded["smq/hub"]=M,M
+return M

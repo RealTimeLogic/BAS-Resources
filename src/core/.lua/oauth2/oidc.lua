@@ -1,7 +1,8 @@
 -- OpenID Connect authorization code flow. Only the host can grant local access.
 local oauth=require"oauth2"
 local invalid="invalid_identity"
-local contains,name,timestamp=oauth._contains,oauth._name,oauth._positive
+local verify=require"oauth2/_verify"
+local contains,name,timestamp=verify.contains,verify.name,oauth._positive
 
 local function create(op,mode)
    local client=oauth._create(op,mode)
@@ -23,14 +24,14 @@ local function create(op,mode)
          m.response_modes_supported~=nil and not contains(m.response_modes_supported,"query") or
          m.authorization_response_iss_parameter_supported~=nil and
          type(m.authorization_response_iss_parameter_supported)~="boolean" then return end
-      local ttl=oauth._lifetime(control,age)
+      local ttl=verify.lifetime(control,age)
       if ttl<0 then return end
       return {jwks_uri=m.jwks_uri,ttl=ttl,token_endpoint=m.token_endpoint,
          authorization_endpoint=m.authorization_endpoint,
          authorization_response_iss_parameter_supported=m.authorization_response_iss_parameter_supported}
    end
 
-   local decode,err=oauth._startVerifier(issuer,mode,provider,function(typ)
+   local decode,err=verify.start(issuer,mode,provider,function(typ)
       return typ==nil or typ=="JWT"
    end)
    if not decode then client:close() return nil,err end

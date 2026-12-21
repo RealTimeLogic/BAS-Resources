@@ -72,13 +72,13 @@ local function same(a, b)
    return true
 end
 
-local validate
-validate = function(schema, value, path, strict)
+local empty = {}
+local function validate(schema, value, path, strict, fields, prompt)
    if type(schema) ~= "table" then
       return failure(path, "invalidSchema", "Schema must be an object", "object", schema)
    end
    if value == nil and schema.default ~= nil then value = clone(schema.default) end
-   local expected = schema.type
+   local expected = schema.type or (prompt and not fields and "string")
    local actual = valueType(value)
    local shape = actual == "table" and tableShape(value) or nil
    if expected then
@@ -126,20 +126,24 @@ validate = function(schema, value, path, strict)
       end
       return out
    elseif type(value) == "table" and (expected == "object" or schema.properties) then
-      local out, props = {}, schema.properties or {}
-      local required = {}
-      for _, name in ipairs(schema.required or {}) do required[name] = true end
+      local out, props = {}, fields or schema.properties or empty
+      local names = not prompt and schema.required or empty
+      local required = empty
+      if names ~= empty then
+         required = {}
+         for _, name in ipairs(names) do required[name] = true end
+      end
       for name, propSchema in pairs(props) do
          local fieldPath = path == "" and name or path .. "." .. name
          if value[name] ~= nil or propSchema.default ~= nil then
-            local checked, err = validate(propSchema, value[name], fieldPath, strict)
+            local checked, err = validate(propSchema, value[name], fieldPath, strict, nil, fields and prompt)
             if err then return nil, err end
             if checked ~= nil then out[name] = checked end
-         elseif required[name] then
+         elseif required[name] or (fields and propSchema.required == true) then
             return failure(fieldPath, "required", "Required value is missing", "present", nil)
          end
       end
-      for _, name in ipairs(schema.required or {}) do
+      for _, name in ipairs(names) do
          if value[name] == nil and props[name] == nil then
             return failure(path == "" and name or path .. "." .. name, "required", "Required value is missing", "present", nil)
          end
@@ -159,6 +163,13 @@ end
 
 function Schema.validate(schema, value, options)
    return validate(schema or {}, value, "", not options or options.strict ~= false)
+end
+
+-- Reuse the object schema but read the current definitions on every call.
+-- Only direct prompt arguments default to strings.
+local arguments = { type="object", additionalProperties=false }
+function Schema.validateArguments(fields, value, strict, prompt)
+   return validate(arguments, value, "", strict ~= false, fields or empty, prompt)
 end
 
 function Schema.check(schema, path)

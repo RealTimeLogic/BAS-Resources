@@ -40,69 +40,24 @@ function dec:stackLastValue()
   return val ~= compat.jsonNull and val or nil
 end
 
-function dec:int8()
-  local val = self:stackLastValue()
-  if type(val) ~= "number" or (val < -128 or val > 127)  then
-    error(BadDecodingError)
+local function integer(lo, hi)
+  return function(self)
+    local v = self:stackLastValue()
+    if type(v) ~= "number" or v < lo or v > hi then
+      error(BadDecodingError)
+    end
+    return v
   end
-  return val
 end
 
-function dec:uint8()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < 0 or val > 255) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:int16()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < -32768 or val > 32767) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:uint16()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < 0 or val > 65535) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:int32()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < -2147483648 or val > 2147483647) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:uint32()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < 0 or val > 4294967295) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:int64()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < math.mininteger or val > math.maxinteger) then
-    error(BadDecodingError)
-  end
-  return val
-end
-
-function dec:uint64()
-  local val = self:stackLastValue()
-  if (type(val) ~= "number" or val < 0 or val > math.maxinteger) then
-    error(BadDecodingError)
-  end
-  return val
-end
+dec.int8 = integer(-128, 127)
+dec.uint8 = integer(0, 255)
+dec.int16 = integer(-32768, 32767)
+dec.uint16 = integer(0, 65535)
+dec.int32 = integer(-2147483648, 2147483647)
+dec.uint32 = integer(0, 4294967295)
+dec.int64 = integer(math.mininteger, math.maxinteger)
+dec.uint64 = integer(0, math.maxinteger)
 
 function dec:float()
   local val = self:stackLastValue()
@@ -141,6 +96,7 @@ function dec:byteString()
 end
 
 
+dec.xmlElement = dec.string
 dec.char = dec.uint8
 dec.byte = dec.uint8
 dec.sbyte = dec.int8
@@ -276,7 +232,6 @@ dec.expandedNodeId = dec.nodeId
 
 function dec:variant(model)
   local v = {}
-  local decFunc
 
   local last = self:stackLast()
   local vt
@@ -311,59 +266,8 @@ function dec:variant(model)
     end
   end
 
-  if vt == 0 then
-    vt = 0
-  elseif vt == 1 then
-    decFunc = self.boolean
-  elseif vt == 2 then
-    decFunc = self.sbyte
-  elseif vt == 3 then
-    decFunc = self.byte
-  elseif vt == 4 then
-    decFunc = self.int16
-  elseif vt == 5 then
-    decFunc = self.uint16
-  elseif vt == 6 then
-    decFunc = self.int32
-  elseif vt == 7 then
-    decFunc = self.uint32
-  elseif vt == 8 then
-    decFunc = self.int64
-  elseif vt == 9 then
-    decFunc = self.uint64
-  elseif vt == 10 then
-    decFunc = self.float
-  elseif vt == 11 then
-    decFunc = self.double
-  elseif vt == 12 then
-    decFunc = self.string
-  elseif vt == 13 then
-    decFunc = self.dateTime
-  elseif vt == 14 then
-    decFunc = self.guid
-  elseif vt == 15 then
-    decFunc = self.byteString
-  elseif vt == 16 then
-    decFunc = self.xmlElement
-  elseif vt == 17 then
-    decFunc = self.nodeId
-  elseif vt == 18 then
-    decFunc = self.expandedNodeId
-  elseif vt == 19 then
-    decFunc = self.statusCode
-  elseif vt == 20 then
-    decFunc = self.qualifiedName
-  elseif vt == 21 then
-    decFunc = self.localizedText
-  elseif vt == 22 then
-    decFunc = self.extensionObject
-  elseif vt == 23 then
-    decFunc = self.dataValue
-  elseif vt == 24 then
-    decFunc = self.variant
-  elseif vt == 25 then
-    decFunc = self.diagnosticInfo
-  else
+  local decFunc = tools.variantMethod(self, vt)
+  if vt ~= 0 and not decFunc then
     error(s.BadDecodingError)
   end
 

@@ -12,12 +12,12 @@ local pfmt=hub.pfmt
 local assertfunc=hub.assertfunc
 
 -- Pre-registered ID's. User ID's must be between 100 - 0xFFFF.
-local MsgOpen		= 1
-local MsgClose		= 2
-local MsgCheckOldConReq = 3
-local MsgCheckOldConResp= 4
-local MsgPing		= 5
-local MsgPong		= 6
+local MsgOpen <const> = 1
+local MsgClose <const> = 2
+local MsgCheckOldConReq <const> = 3
+local MsgCheckOldConResp <const> = 4
+local MsgPing <const> = 5
+local MsgPong <const> = 6
 
 
 local function rmIPv6prefix(ip)
@@ -412,9 +412,12 @@ local function create(password, op)
 end
 
 
-return {
+local M={
    create=create,
    peername=peername,
    sendframe=sendframe,
    meta=MTL,
 }
+-- BAS accepts both spellings but require caches them separately.
+package.loaded["smq.mtl"],package.loaded["smq/mtl"]=M,M
+return M

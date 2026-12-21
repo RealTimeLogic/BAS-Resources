@@ -1,6 +1,6 @@
 -- RFC 8555 ACME client with optional RFC 9773 renewal information.
-local M,encode,decode,trustedTpm={},ba.json.encode,ba.json.decode
 local U=require"acme/_util"
+local M,encode,decode=U.engine,ba.json.encode,ba.json.decode
 local errorTable,copy,safeCallback=U.err,U.copy,U.callback
 local validHttpsUrl,resolveService,reject,schedule=U.isHttps,U.resolveService,U.reject,U.schedule
 
@@ -103,103 +103,6 @@ local function certificateId(certificate)
    return nil,errorTable("ari_id_unavailable")
 end
 
--- Called once by the Mako or Xedge TPM bootstrap before it publishes ba.tpm.
-M.setTPM=function(t)
-   local jwtSign=t.jwtSign
-   if not jwtSign and t.jwtsign then
-      jwtSign=function(name,payload,header) return t.jwtsign(payload,name,header) end
-   end
-   trustedTpm={jwtSign=jwtSign,keyParams=t.keyParams or t.keyparams,
-      createKey=t.createKey or t.createkey,hasKey=t.hasKey or t.haskey,
-      createCsr=t.createCsr or t.createcsr}
-   M.setTPM=nil
-end
-
-local function keyFunctions(tpm,jwt)
-   local function tpmMethod(name) return tpm and type(tpm[name]) == "function" and tpm[name] or nil end
-   local function createNamed(create,name,options)
-      local ok,problem=create(name,options)
-      -- Existing custom TPM callbacks may return no values on success.
-      if ok==false or not ok and problem then
-         return nil,type(problem)=="table" and problem or errorTable("key_creation_failed",problem)
-      end
-      return true
-   end
-   local function restore(key)
-      if type(key) ~= "table" or key.provider ~= "tpm" then return true end
-      local has,create=tpmMethod"hasKey",tpmMethod"createKey"
-      if has and not has(key.name) then
-         if not create then return nil,errorTable("tpm_unavailable") end
-         return createNamed(create,key.name,key.options)
-      end
-      return true
-   end
-   local function sign(key,payload,header)
-      if type(key) == "table" and key.provider == "tpm" then
-         local method=tpmMethod"jwtSign"
-         if not method then return nil,errorTable("tpm_unavailable") end
-         local ok,problem=restore(key)
-         if not ok then return nil,problem end
-         local a,b=method(key.name,payload,header)
-         if not a then return nil,type(b) == "table" and b or errorTable("sign_failed",b) end
-         return b or a
-      end
-      local a,b=jwt.sign(payload,key,header)
-      if not a then return nil,type(b) == "table" and b or errorTable("sign_failed",b) end
-      return b or a
-   end
-   local function params(key)
-      if type(key) == "table" and key.provider == "tpm" then
-         local method=tpmMethod"keyParams"
-         if not method then return nil,errorTable("tpm_unavailable") end
-         local ok,problem=restore(key)
-         if not ok then return nil,problem end
-         return method(key.name)
-      end
-      return ba.crypto.keyparams(key)
-   end
-   local function createKey(name,options)
-      options=options or {}
-      local kind=options.type or "ecc"
-      if kind ~= "ecc" and kind ~= "rsa" then return nil,errorTable("invalid_key_type") end
-      local create,has=tpmMethod"createKey",tpmMethod"hasKey"
-      if kind == "ecc" and create then
-         local keyOptions={key="ecc",curve=options.curve or "SECP384R1"}
-         local exists=false
-         if has then exists=has(name) end
-         if not exists then
-            local ok,problem=createNamed(create,name,keyOptions)
-            if not ok then return nil,problem end
-         end
-         return {provider="tpm",name=name,options=keyOptions}
-      end
-      local keyOptions=kind == "rsa" and
-         {key="rsa",bits=options.bits or 2048} or {key="ecc",curve=options.curve or "SECP384R1"}
-      return ba.create.key(keyOptions)
-   end
-   local function createCsr(key,domain,identifiers)
-      local dn,types,usage={commonname=domain},{"SSL_CLIENT","SSL_SERVER"},{"DIGITAL_SIGNATURE","KEY_ENCIPHERMENT"}
-      local san
-      if identifiers then
-         local names={}
-         for i,id in ipairs(identifiers) do names[i]=(id.type=="ip" and "IP:" or "")..id.value end
-         san=table.concat(names,";")
-         dn.commonname=identifiers[1].value
-      end
-      local method,handle=ba.create.csr,key
-      if type(key) == "table" and key.provider == "tpm" then
-         method=tpmMethod"createCsr"
-         if not method then return nil,errorTable("tpm_unavailable") end
-         local ok,problem=restore(key)
-         if not ok then return nil,problem end
-         handle=key.name
-      end
-      if san then return method(handle,dn,san,types,usage) end
-      return method(handle,dn,types,usage)
-   end
-   return sign,params,createKey,createCsr
-end
-
 local function httpChallenge()
    local adapter,directory={type="http-01"}
    local expectedPath,expectedValue
@@ -233,21 +136,22 @@ end
 function M.create(options)
    options=options or {}
    local deps=options.dependencies or {}
-   local httpFactory=deps.httpFactory or require"acme/http".create
+   local Http=require"acme/http"
+   local httpFactory=deps.httpFactory or Http.create
    local run=deps.run or function(action) ba.thread.run(action) end
    local sleep=deps.sleep or ba.sleep
    local now=options.now or deps.now or os.time
    local jsonEncode=deps.jsonEncode or encode
    local jsonDecode=deps.jsonDecode or decode
    local jwt=deps.jwt
-   local tpm=trustedTpm or options.tpm
+   local tpm=options.tpm
    local activeClients,closeCallbacks,standalone,closed={},{},0,false
    local queue,engine,nextJobId,current={},{},0
    local closeError
    local jwtSign,keyParams,createKey,createCsr,resume
    local function loadKeys()
       if not jwt then jwt=require"jwt" end
-      if not createKey then jwtSign,keyParams,createKey,createCsr=keyFunctions(tpm,jwt) end
+      if not createKey then jwtSign,keyParams,createKey,createCsr=U.keyFunctions(tpm,jwt) end
    end
 
    local function finishClose()
@@ -261,7 +165,7 @@ function M.create(options)
       if closed then return nil,errorTable("engine_closed") end
       local request={trusted=true,url=url,method=method,header=headers}
       if body ~= nil then request.size=#body end
-      return U.http(httpFactory,service.http,activeClients,request,body)
+      return Http._request(httpFactory,service.http,activeClients,request,body)
    end
    local function decodeResponse(response,operation,url,allowEmpty)
       if response.body == "" and allowEmpty then return {},nil end

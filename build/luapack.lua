@@ -1,4 +1,4 @@
--- Minify the .lua files in a disposable copy of the resource tree.
+-- Minify Lua modules and host startup scripts in a disposable copy of the resource tree.
 -- Lua's compiler validates the layout change and each group of local renames.
 local lpeg = require "lpeg"
 local P, R, S, C, Cmt, Cp = lpeg.P, lpeg.R, lpeg.S, lpeg.C, lpeg.Cmt, lpeg.Cp
@@ -283,6 +283,24 @@ local function minify(s, chunkname)
    return out
 end
 
+local root, mode = ...
+local bytecode = mode == "bytecode"
+if bytecode then
+   -- Lua 5.5 dumpHeader for the target checked in xedge-bytecode.h.
+   local header = "\27Lua\x55\0\x19\x93\r\n\x1a\n" ..
+      string.pack("<Bi4BI4Bi8Bd",4,-0x5678,4,0x12345678,8,-0x5678,8,-370.5)
+   assert(string.dump(minify,true):sub(1,#header)==header,"Incompatible xlua bytecode format")
+   assert(os.stat(root.."/.config"),"Missing Xedge .config")
+end
+
+local function compile(source,name)
+   local dump = string.dump(assert(load(source,name,"t")),true)
+   assert(string.dump(assert(load(dump,name,"b")),true)==dump,"Bytecode verification failed in "..name)
+   return dump
+end
+local startup = {[".config"]=true, [".preload"]=true, [".openports"]=true,
+                 [".embapps"]=true, [".noapp"]=true, [".version"]=true}
+
 local function processTree(dir)
    local count = 0
    for name in assert(os.files(dir)) do
@@ -290,11 +308,11 @@ local function processTree(dir)
          local path = dir.."/"..name
          if assert(os.stat(path)).isdir then
             count = count + processTree(path)
-         elseif name:sub(-4) == ".lua" then
+         elseif name:sub(-4) == ".lua" or dir == root and (name == ".config" or not bytecode and startup[name]) then
             local input = assert(io.open(path, "rb"))
             local source = assert(input:read("a"))
             assert(input:close())
-            local output = minify(source, "@"..path)
+            local output = (bytecode and compile or minify)(source, "@"..path)
             local dest = assert(io.open(path, "wb"))
             assert(dest:write(output))
             assert(dest:close())
@@ -305,4 +323,4 @@ local function processTree(dir)
    return count
 end
 
-print(("Minified and verified %d Lua files."):format(processTree(assert(...))))
+print(("%s and verified %d Lua files."):format(bytecode and "Precompiled (stripped)" or "Minified",processTree(root)))

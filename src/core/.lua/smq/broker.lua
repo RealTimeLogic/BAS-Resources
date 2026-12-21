@@ -6,31 +6,22 @@ local function create(op)
    op.rndtid=true
    local hub,err = require"smq.hub".create(op)
    if hub then
-      return {
-	 connect=function(cmd,arg) return hub:connect(cmd,arg) end,
-	 create=function(topic,tid) return hub:create(topic,tid) end,
-	 createsub=function(subtopic,tid) return hub:createsub(subtopic,tid) end,
-	 etid2peer=function(tid) return hub:etid2peer(tid) end,
-	 gettid=function() return hub:gettid() end,
-	 observe=function(topic,func) return hub:observe(topic,func) end,
-	 onmsg=function(cbfunc) return hub:onmsg(cbfunc) end,
-	 peers=function() return hub:peers() end,
-	 publish=function(data, topic, subtopic) return hub:publish(data, topic, subtopic) end,
-	 queuesize=function() return hub:queuesize() end,
-	 setkeepalive=function(time) return hub:setkeepalive(time) end,
-	 shutdown=function(msg,etid) return hub:shutdown(msg,etid) end,
-	 sock2peer=function(sock) return hub:sock2peer(sock) end,
-	 subscribe=function(topic, x) return hub:subscribe(topic, x) end,
-	 subtopic2tid=function(tid) return hub:subtopic2tid(tid) end,
-	 subtopics=function() return hub:subtopics() end,
-	 tid2subtopic=function(tid) return hub:tid2subtopic(tid) end,
-	 tid2topic=function(tid) return hub:tid2topic(tid) end,
-	 topic2tid=function(tid) return hub:topic2tid(tid) end,
-	 topics=function() return hub:topics() end,
-	 unobserve=function(topic) return hub:unobserve(topic) end,
-	 unsubscribe=function(topic) return hub:unsubscribe(topic) end,
-	 getbroker=function() return hub end
+      -- Preserve the old argument counts even if the hub adds optional parameters.
+      local api={
+         gettid=0, peers=0, queuesize=0, subtopics=0, topics=0,
+         etid2peer=1, onmsg=1, setkeepalive=1, sock2peer=1, subtopic2tid=1,
+         tid2subtopic=1, tid2topic=1, topic2tid=1, unobserve=1, unsubscribe=1,
+         connect=2, create=2, createsub=2, observe=2, shutdown=2, subscribe=2
       }
+      for key,n in pairs(api) do
+         if n==0 then api[key]=function() return hub[key](hub) end
+         elseif n==1 then api[key]=function(a) return hub[key](hub,a) end
+         else api[key]=function(a,b) return hub[key](hub,a,b) end
+         end
+      end
+      api.publish=function(data,topic,subtopic) return hub:publish(data,topic,subtopic) end
+      api.getbroker=function() return hub end
+      return api
    end
    return nil,err
 end

@@ -3,24 +3,11 @@ local function createHttpDirectory(self)
   return binaryServer
 end
 
-local function addNodes(self, params)
-  return self.services:addNodes(params)
-end
-
-local function addReferences(self, params)
-  return self.services:addReferences(params)
-end
-
-local function deleteNodes(self, params)
-  return self.services:deleteNodes(params)
-end
-
-local function deleteReferences(self, params)
-  return self.services:deleteReferences(params)
-end
-
-local function emitEvent(self, params)
-  return self.services:emitEvent(params)
+local function method(name)
+  return function(self, params)
+    local services = self.services
+    return services[name](services, params)
+  end
 end
 
 local function validateEvent(self, params)
@@ -32,11 +19,11 @@ local function exportXmlModels(self, output, namespaceURIs)
 end
 
 local function extendServer(S)
-  S.addNodes = addNodes
-  S.addReferences = addReferences
-  S.deleteNodes = deleteNodes
-  S.deleteReferences = deleteReferences
-  S.emitEvent = emitEvent
+  S.addNodes = method("addNodes")
+  S.addReferences = method("addReferences")
+  S.deleteNodes = method("deleteNodes")
+  S.deleteReferences = method("deleteReferences")
+  S.emitEvent = method("emitEvent")
   S.validateEvent = validateEvent
   S.exportXmlModels = exportXmlModels
   if ba then

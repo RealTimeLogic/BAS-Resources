@@ -97,14 +97,28 @@ local compat = {
   end,
 
   clock = ba.clock,
-  sleep = function(secs) ba.sleep(secs * 1000) end,
   bytearray = ba.bytearray,
   timer = ba.timer,
   thread = ba.thread,
   xparser = xparser,
-  xml2table = require("xml2table"),
   parseJson = ba.json.decode,
   jsonNull = ba.json.null,
 }
 
-return compat
+-- Preserve field access and enumeration without loading unused helpers.
+return setmetatable(compat, {
+  __index = function(t, name)
+    if name == "xml2table" then
+      t.xml2table = require("xml2table")
+      return t.xml2table
+    elseif name == "sleep" then
+      t.sleep = require("socket").sleep
+      return t.sleep
+    end
+  end,
+  __pairs = function(t)
+    local _ = t.xml2table
+    local _ = t.sleep
+    return next, t, nil
+  end
+})

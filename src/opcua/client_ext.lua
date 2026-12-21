@@ -1,94 +1,7 @@
 local MessageId = require("opcua.binary.message_id")
 local BadNotConnected = require("opcua.status_codes").BadNotConnected
 
-local function addNodes(self, params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.ADD_NODES_REQUEST, params)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-local function addReferences(self, params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.ADD_REFERENCES_REQUEST, params)
-  if err then return
-    nil, err
-  end
-
-  return self:execRequest(request, callback)
-end
-
-local function deleteNodes(self, params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err =
-    self.services:createRequest(MessageId.DELETE_NODES_REQUEST, params)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-local function deleteReferences(self, params, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.DELETE_REFERENCES_REQUEST, params)
-  if err then return
-    nil, err
-  end
-
-  return self:execRequest(request, callback)
-end
-
-local function createSubscription(self, sub, callback)
-  if not self:connected() then
-    return nil, BadNotConnected
-  end
-
-  local _, err = self:checkSecureChannel()
-  if err then
-    return nil, err
-  end
-
-  local request
-  request, err = self.services:createRequest(MessageId.CREATE_SUBSCRIPTION_REQUEST, sub)
-  if err then return nil, err end
-  return self:execRequest(request, callback)
-end
-
-local function subscriptionRequest(self, typeId, params, callback)
+local function send(self, typeId, params, callback, subscription)
   if not self:connected() then
     return nil, BadNotConnected
   end
@@ -115,14 +28,17 @@ local function subscriptionRequest(self, typeId, params, callback)
   if err then
     return nil, err
   end
-  if params and params.TimeoutHint then
+  if subscription and params and params.TimeoutHint then
     request.RequestHeader.TimeoutHint = params.TimeoutHint
   end
   return self:execRequest(request, callback)
 end
 
-local function modifySubscription(self, params, callback)
-  return subscriptionRequest(self, MessageId.MODIFY_SUBSCRIPTION_REQUEST, params, callback)
+-- Only subscription operations that accept a timeout hint set it on the header.
+local function method(name, subscription)
+  return function(self, params, callback)
+    return send(self, MessageId[name], params, callback, subscription)
+  end
 end
 
 local function deleteSubscriptions(self, subscriptionIds, callback)
@@ -131,35 +47,7 @@ local function deleteSubscriptions(self, subscriptionIds, callback)
   end
 
   local params = {SubscriptionIds = subscriptionIds}
-  return subscriptionRequest(self, MessageId.DELETE_SUBSCRIPTIONS_REQUEST, params, callback)
-end
-
-local function setPublishingMode(self, params, callback)
-  return subscriptionRequest(self, MessageId.SET_PUBLISHING_MODE_REQUEST, params, callback)
-end
-
-local function createMonitoredItems(self, params, callback)
-  return subscriptionRequest(self, MessageId.CREATE_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-local function modifyMonitoredItems(self, params, callback)
-  return subscriptionRequest(self, MessageId.MODIFY_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-local function setMonitoringMode(self, params, callback)
-  return subscriptionRequest(self, MessageId.SET_MONITORING_MODE_REQUEST, params, callback)
-end
-
-local function deleteMonitoredItems(self, params, callback)
-  return subscriptionRequest(self, MessageId.DELETE_MONITORED_ITEMS_REQUEST, params, callback)
-end
-
-local function publish(self, params, callback)
-  return subscriptionRequest(self, MessageId.PUBLISH_REQUEST, params, callback)
-end
-
-local function republish(self, params, callback)
-  return subscriptionRequest(self, MessageId.REPUBLISH_REQUEST, params, callback)
+  return send(self, MessageId.DELETE_SUBSCRIPTIONS_REQUEST, params, callback, true)
 end
 
 local function call(self, ojectId, methodId, inputArguments, callback)
@@ -193,20 +81,20 @@ local function call(self, ojectId, methodId, inputArguments, callback)
 end
 
 local function extendClient(C)
-  C.addNodes = addNodes
-  C.addReferences = addReferences
-  C.deleteNodes = deleteNodes
-  C.deleteReferences = deleteReferences
-  C.createSubscription = createSubscription
-  C.modifySubscription = modifySubscription
+  C.addNodes = method("ADD_NODES_REQUEST")
+  C.addReferences = method("ADD_REFERENCES_REQUEST")
+  C.deleteNodes = method("DELETE_NODES_REQUEST")
+  C.deleteReferences = method("DELETE_REFERENCES_REQUEST")
+  C.createSubscription = method("CREATE_SUBSCRIPTION_REQUEST")
+  C.modifySubscription = method("MODIFY_SUBSCRIPTION_REQUEST", true)
   C.deleteSubscriptions = deleteSubscriptions
-  C.setPublishingMode = setPublishingMode
-  C.createMonitoredItems = createMonitoredItems
-  C.modifyMonitoredItems = modifyMonitoredItems
-  C.setMonitoringMode = setMonitoringMode
-  C.deleteMonitoredItems = deleteMonitoredItems
-  C.publish = publish
-  C.republish = republish
+  C.setPublishingMode = method("SET_PUBLISHING_MODE_REQUEST", true)
+  C.createMonitoredItems = method("CREATE_MONITORED_ITEMS_REQUEST", true)
+  C.modifyMonitoredItems = method("MODIFY_MONITORED_ITEMS_REQUEST", true)
+  C.setMonitoringMode = method("SET_MONITORING_MODE_REQUEST", true)
+  C.deleteMonitoredItems = method("DELETE_MONITORED_ITEMS_REQUEST", true)
+  C.publish = method("PUBLISH_REQUEST", true)
+  C.republish = method("REPUBLISH_REQUEST", true)
   C.call = call
 end
 

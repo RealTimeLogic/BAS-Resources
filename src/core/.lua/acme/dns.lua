@@ -1,8 +1,21 @@
 local M={}
 local U=require"acme/_util"
-local errorTable,copy,safeCallback,isHex,reject=U.err,U.copy,U.callback,U.isHex,U.reject
-local ipv4,schedule=U.ipv4,U.schedule
+local errorTable,copy,safeCallback,reject,schedule=U.err,U.copy,U.callback,U.reject,U.schedule
 local encode,decode=ba.json.encode,ba.json.decode
+
+local function isHex64(value)
+   return type(value) == "string" and #value == 64 and not value:find("[^%x]")
+end
+
+local function ipv4(value)
+   if type(value) ~= "string" then return end
+   local a,b,c,d=value:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+   if not d then return end
+   for _,part in ipairs{a,b,c,d} do
+      if #part > 1 and part:sub(1,1) == "0" or tonumber(part) > 255 then return end
+   end
+   return true
+end
 
 local function normalizePortalUrl(value)
    if type(value) ~= "string" or not value:match("^https://") or value:find("[#?%s]") then
@@ -15,23 +28,7 @@ local function normalizePortalUrl(value)
    return authority..path
 end
 
--- Resolve an explicit or compiled zone identity without opening a connection.
-function M.identity(options)
-   options=options or {}
-   if options.portalUrl ~= nil or options.zoneKey ~= nil or
-      options.proof ~= nil then return options end
-   local ok,module=pcall(require,"etokengen")
-   if not ok then ok,module=pcall(require,"tokengen") end
-   if not ok or type(module.proof) ~= "function" then
-      return nil,errorTable("sharktrust_not_configured")
-   end
-   local portal,zoneKey=module.info()
-   local value=copy(options)
-   value.portalUrl="https://"..portal
-   value.zoneKey=(zoneKey:gsub(".",function(c) return string.format("%02x",c:byte()) end))
-   value.proof=module.proof
-   return value
-end
+function M.identity(options) return U.identity(options) end
 
 function M.createClient(options)
    local identityErr
@@ -42,12 +39,13 @@ function M.createClient(options)
    if options.profile=="sharkca-v1" then
       portalUrl=portalUrl:gsub("^(https://[^/]+)",function(host) return (host:lower():gsub(":443$","")) end)
    end
-   if not isHex(options.zoneKey,64) then return nil,errorTable("invalid_zone_key") end
+   if not isHex64(options.zoneKey) then return nil,errorTable("invalid_zone_key") end
    local zoneKey,proof=string.lower(options.zoneKey),options.proof
    if type(proof) ~= "function" then return nil,errorTable("invalid_proof_source") end
 
    local deps=options.dependencies or {}
-   local httpFactory=deps.httpFactory or require"acme/http".create
+   local Http=require"acme/http"
+   local httpFactory=deps.httpFactory or Http.create
    local reverseFactory=deps.reverse or ba.revcon
    local run=deps.run or function(action) ba.thread.run(action) end
    local jsonEncode,jsonDecode=deps.jsonEncode or encode,deps.jsonDecode or decode
@@ -55,7 +53,7 @@ function M.createClient(options)
    local credential,binding
    local private=options.profile=="sharkca-v1"
    if options.credential ~= nil then
-      if not isHex(options.credential,64) then return nil,errorTable("invalid_device_credential") end
+      if not isHex64(options.credential) then return nil,errorTable("invalid_device_credential") end
       credential=string.lower(options.credential)
    end
 
@@ -89,13 +87,13 @@ function M.createClient(options)
    end
 
    local function startReverse()
-      if not isHex(credential,64) then return nil,errorTable("not_enrolled",nil,{status=401}) end
+      if not isHex64(credential) then return nil,errorTable("not_enrolled",nil,{status=401}) end
       if not reverseFactory then return nil,errorTable("reverse_connection_unavailable") end
       local ok,signature=pcall(proof,"SHARKTRUST-DEVICE\0"..credential.."\0")
       if not ok or type(signature) ~= "string" or #signature ~= 32 then
          return nil,errorTable("proof_failed")
       end
-      local op=require"acme/http".options(reverseOptions)
+      local op=Http.options(reverseOptions)
       op.url=portalUrl
       stopReverse()
       reverse=reverseFactory(op)
@@ -135,7 +133,7 @@ function M.createClient(options)
       end
       header["Content-Type"]="application/json"
       header["X-SharkTrust-Proof"]=ba.b64urlencode(signature)
-      local response,requestErr=U.http(httpFactory,httpOptions,clients,{
+      local response,requestErr=Http._request(httpFactory,httpOptions,clients,{
          trusted=true,
          url=portalUrl,
          method="POST",
@@ -168,7 +166,7 @@ function M.createClient(options)
 
    local function devicePost(command,data,selectedCredential)
       selectedCredential=selectedCredential or credential
-      if not isHex(selectedCredential,64) then
+      if not isHex64(selectedCredential) then
          return nil,errorTable("not_enrolled",nil,{status=401})
       end
       selectedCredential=string.lower(selectedCredential)
@@ -253,7 +251,7 @@ function M.createClient(options)
             return nil,request.credential and requestErr or enrollmentError(requestErr)
          end
          if type(result.deviceId) ~= "string" or not private and type(result.name) ~= "string" or
-            not isHex(result.credential,64) then
+            not isHex64(result.credential) then
             return nil,errorTable("invalid_response")
          end
          if request.credential and result.credential ~= request.credential then
@@ -327,7 +325,7 @@ function M.createClient(options)
 
    function client:setCredential(value)
       if value == nil then credential=nil stopReverse() return true end
-      if not isHex(value,64) then
+      if not isHex64(value) then
          return nil,errorTable("invalid_device_credential")
       end
       credential=value:lower()
@@ -356,7 +354,7 @@ local function validState(state,identity)
    if state.portalUrl ~= identity.portalUrl or state.zoneIdentity ~= identity.zoneIdentity or state.profile~=identity.profile then
       return nil,errorTable("sharktrust_identity_mismatch")
    end
-   if not isHex(state.credential,64) then return nil,errorTable("invalid_saved_state") end
+   if not isHex64(state.credential) then return nil,errorTable("invalid_saved_state") end
    if state.pending then
       if state.pending ~= true or type(state.request) ~= "table" then return nil,errorTable("invalid_saved_state") end
    elseif type(state.deviceId) ~= "string" or state.deviceId == "" or

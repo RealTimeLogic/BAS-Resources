@@ -1,4 +1,9 @@
-require "socket.mail"
+-- Preserve the socket functions exposed by configured logging.
+local socket=require"socket"
+if not package.loaded["socket.mail"] then
+   function socket.mail(...) require"socket.mail" return socket.mail(...) end
+   function socket.mailmessage(...) require"socket.mail" return socket.mailmessage(...) end
+end
 local fmt=string.format
 local lT,sT,pT
 
@@ -92,12 +97,16 @@ do -- mako.log() setup
 	 timer:cancel()
 	 timer=nil
       end
-      msize=0
       local data=table.concat(msglist,"\n")
       if #data > 0 then
-	 msglist={}
-	 ba.thread.run(function() send(data,op) end)
+         -- Keep the batch intact if the mail library or worker is unavailable.
+         local ok,err=pcall(require,"socket.mail")
+         if not ok then return perr(err) end
+         ok,err=ba.thread.run(function() send(data,op) end)
+         if not ok then return nil,err end
       end
+      msglist,msize={},0
+      return true
    end
    local function append(msg,ts)
       if ts then
@@ -108,14 +117,20 @@ do -- mako.log() setup
       if timer then
 	 if msize > lT.maxsize then flush() end
       else
-	 timer=ba.timer(flush)
+	 timer=ba.timer(function() flush() end)
 	 timer:set(lT.sdelay)
       end
    end
    function mako.log(msg,op)
       op=op or {}
-      if msg then append(msg,op.ts) end
-      if op.flush then flush(op) end
+      if msg then
+         if msize>lT.maxsize and not timer then
+            local ok,err=flush()
+            if not ok then return nil,err end
+         end
+         append(msg,op.ts)
+      end
+      if op.flush then return flush(op) end
       return true
    end
 end

@@ -105,7 +105,7 @@ function jsonReq(settings,cb,emsg) {
 function sendCmd(cmd, cb, data) {
     if(!data) data={}
     data.cmd=cmd;
-    const post=["openid","credentials","logout"].includes(cmd);
+    const post=["openid","credentials","logout","smtp","mailauth","elog"].includes(cmd);
     jsonReq({url:"private/command.lsp",data:data,type:post?"POST":"GET"},cb);
 };
 
@@ -1062,45 +1062,102 @@ function inittree() {
 
 /************** END OF FILE TREE ****************/
 
-function authentication(name,id) {
+function openAuthentication(){
+    diaHide();
+    // Creating the Authentication tab can close the current settings tab.
+    const setup=q("#MailAdmin");
+    const resume=setup && !setup.hidden && !q("#MailSetup").hidden ?
+        {email:q("#EmailEmail").value,selected:q("#EmailProvider").value} : null;
+    sendCmd("credentials",r=>r && sendCmd("openid",s=>s && authentication(r.data.name,s.data,resume)));
+}
+
+// The editor polls with a setup ticket. The popup has no access to its opener.
+function oauthDialog(cmd) {
+    const login=cmd=="openid";
+    let win,timer,ticket;
+    function send(action,cb,data) {
+        sendCmd(cmd,cb,{action,...data,...(ticket?{ticket}:{})});
+    }
+    function close(cancel=true) {
+        clearTimeout(timer);
+        if(win && !win.closed) win.close();
+        if(cancel && ticket) send("cancel",()=>{});
+        ticket=win=null;
+    }
+    function start(path,data,secret,done) {
+        close();
+        const popup=window.open("","_blank","popup,width=560,height=720");
+        if(!popup) return alert("Allow popups to authorize access.");
+        win=popup;
+        popup.opener=null;
+        function poll(){
+            if(win!==popup) return;
+            // Sign-in reports its result on close. Mail can report pending consent.
+            if(login && !popup.closed) {timer=setTimeout(poll,400);return;}
+            send("result",r=>{
+                if(win!==popup) return;
+                if(r && !login && !r.data.ready) {timer=setTimeout(poll,1500);return;}
+                if(!r) close(login); // Mail already discarded a failed grant.
+                else {
+                    if(!popup.closed) popup.close();
+                    win=null;
+                }
+                done(r && r.data);
+            });
+        }
+        send(login?"test":"connect",r=>{
+            if(win!==popup) return;
+            if(r) {ticket=r.data.ticket;secret.value="";}
+            if(!r || popup.closed) {close();done();return;}
+            popup.location=path+(login?"?test=1":"?start=1");
+            timer=setTimeout(poll,login?400:1200);
+        },data);
+        return true;
+    }
+    return {send,start,close,get waiting(){return !!win;},get ready(){return !!ticket && !win;}};
+}
+
+function authentication(name,id,resume) {
     const e={}, form=mkForm(authenticationFormObj,e);
     const setup=!name && !id.provider, path="/rtl/login/";
-    let timer,win,ticket;
-    const openid=(action,cb,data)=>sendCmd("openid",cb,ticket?{action,ticket}:{action,...data});
-    function cancel(){
-        clearInterval(timer);
-        if(win && !win.closed) win.close();
-        if(ticket) openid("cancel",()=>{});
-        win=ticket=null;
+    const dialog=oauthDialog("openid");
+    const tab=createEditor(" Authentication",null,null,form,()=>dialog.close());
+    function finish(login) {
+        closeEditor(tab);
+        if(login) loader.login(resume ? ()=>sendCmd("smtp",v=>{
+            if(v) emailSettings({...v,...resume});
+        }) : undefined);
     }
-    const tab=createEditor(" Authentication",null,null,form,cancel);
     e.AuthName.value=name;
+    e.ssoOnly.checked=setup || !!id.ssoOnly;
+    e.ssoOnly.disabled=!!name;
+    e.AuthName.disabled=e.AuthPassword.disabled=e.AuthSave.disabled=!!id.ssoOnly;
+    if(setup) {
+        e.AuthPassword.required=true;
+        e.AuthPassword.placeholder="Create a local password";
+    }
     e.AuthSave.onclick=()=>{
         const data={name:e.AuthName.value.trim(),pwd:e.AuthPassword.value};
-        sendCmd("credentials",r=>{
-            if(r) {
-                closeEditor(tab);
-                if(!name && data.pwd) loader.login();
-            }
-        },data);
+        if(setup && !e.AuthPassword.reportValidity()) return;
+        sendCmd("credentials",r=>r && finish(!name && data.pwd),data);
     };
     e.signOut.hidden=setup;
     e.signOut.onclick=()=>sendCmd("logout",()=>location.reload());
     e.provider.append(new Option("Microsoft Entra ID","entra"),new Option("OpenID Connect","oidc"));
     const fields=["tenant","issuer","origins","label","account","client_id","client_secret_expires"];
     for(const key of fields) e[key].value=id[key] || "";
-    e.account.value ||= name;
+    if(id.provider!="oidc") e.account.value=name;
     e.provider.value=id.provider || "entra";
     if(id.client_id) e.client_secret.placeholder="Leave blank to keep secret";
     const secure=location.protocol=="https:" || location.hostname=="localhost";
     const callback=new URL(path,location.origin);
     if(!secure) callback.protocol="https:";
     e.ssoInfo.textContent=!secure?"Open Xedge over HTTPS to confirm the callback URL.\n"+callback.href:
-        setup?"Set a local password and sign in first.":"Register this callback URL\n"+callback.href;
+        "Register this callback URL\n"+callback.href;
     e.client_secret.disabled=!secure;
-    e.ssoDisable.hidden=!id.provider;
+    e.ssoDisable.hidden=!id.provider || !name;
     e.ssoDisable.onclick=()=>{
-        if(confirm("Disable single sign-on?")) openid("disable",r=>r && closeEditor(tab));
+        if(confirm("Disable single sign-on?")) dialog.send("disable",r=>r && closeEditor(tab));
     };
 
     function update(){
@@ -1110,47 +1167,30 @@ function authentication(name,id) {
             e[k].hidden=!show;
             e[k].previousElementSibling.style.display=show?"":"none";
         }
-        e.ssoTest.disabled=!secure || setup;
+        e.ssoTest.disabled=!secure;
         e.ssoApprove.hidden=true;
-        e.ssoResult.textContent=id.subject?"Linked to "+id.account+"\n"+id.issuer+"\n"+id.subject:"";
+        e.ssoResult.textContent=id.subject?(id.account?"Linked to "+id.account:"Administrator")+"\n"+id.issuer+"\n"+id.subject:"";
     }
-    e.provider.closest("fieldset").oninput=()=>{cancel();update();};
+    e.provider.closest("fieldset").oninput=()=>{dialog.close();update();};
     update();
     e.ssoTest.onclick=()=>{
         if(e.provider.value=="entra" && !e.client_secret_expires.value)
             return alert("Enter the client secret expiration date.");
-        win=window.open("","XedgeTest","popup,width=540,height=650");
-        if(!win) return alert("Allow popups to test sign-in.");
-        const popup=win;
-        const data={provider:e.provider.value,client_secret:e.client_secret.value};
+        const data={provider:e.provider.value,ssoOnly:e.ssoOnly.checked,client_secret:e.client_secret.value};
         for(const k of fields) if(!e[k].hidden) data[k]=e[k].value.trim();
-        e.ssoTest.disabled=true;
-        e.ssoResult.textContent="Waiting for sign-in… Close the popup to cancel.";
-        function result(r){
-            if(win!==popup) return;
-            if(!r) {cancel();update();return;}
-            const v=r.data;
-            if(v.ticket) {
-                ticket=v.ticket;
-                e.client_secret.value="";
-                if(!win.closed) win.location=path+"?test=1";
-                timer=setInterval(()=>{
-                    if(win.closed) {
-                        clearInterval(timer);
-                        openid("result",result);
-                    }
-                },400);
-            } else {
-                e.ssoResult.textContent=v.subject?
-                    "Link "+v.account+"?\nIssuer  "+v.issuer+"\nSubject  "+v.subject:
-                    "Signed in to tenant "+v.tenant;
-                e.ssoApprove.hidden=false;
-            }
+        if(dialog.start(path,data,e.client_secret,v=>{
+            if(!v) return update();
+            e.ssoResult.textContent=v.subject?
+                (v.account?"Link "+v.account+"?":"Authorize administrator?")+"\nIssuer  "+v.issuer+"\nSubject  "+v.subject:
+                "Signed in to tenant "+v.tenant;
+            e.ssoApprove.hidden=false;
+        })) {
+            e.ssoTest.disabled=true;
+            e.ssoResult.textContent="Waiting for sign-in… Close the popup to cancel.";
         }
-        openid("test",result,data);
     };
-    e.ssoApprove.onclick=()=>openid("approve",r=>{
-        if(r) {ticket=null;closeEditor(tab);}
+    e.ssoApprove.onclick=()=>dialog.send("approve",r=>{
+        if(r) {dialog.close(false);finish(setup);}
     });
 }
 
@@ -1174,10 +1214,12 @@ const authenticationFormObj = [
         {el:"input",type:"text",label:"label",name:"Sign-in button name",placeholder:"OpenID Connect",maxLength:48},
         {el:"input",type:"text",label:"origins",name:"Additional trusted origins",placeholder:"Optional, comma-separated HTTPS origins",
          description:"Trust only origins that may receive the secret. The issuer is included."},
-        {el:"input",type:"text",label:"account",name:"Link to local administrator"},
+        {el:"input",type:"text",label:"account",name:"Link to local administrator",placeholder:"Optional. Leave blank for direct SSO"},
         {el:"input",type:"text",label:"client_id",name:"Client ID"},
         {el:"input",type:"password",label:"client_secret",name:"Client secret",autocomplete:"new-password"},
         {el:"input",type:"date",label:"client_secret_expires",name:"Secret expiration"},
+        {el:"input",type:"checkbox",label:"ssoOnly",name:"SSO only (disable local passwords)",
+         description:"Remove local users before enabling. Test and confirm SSO to change this setting."},
         {el:"p",id:"ssoResult",html:""},
         {el:"input",type:"button",id:"ssoTest",value:"Test sign-in"},
         {el:"input",type:"button",id:"ssoApprove",value:"Confirm and save"},
@@ -1312,159 +1354,219 @@ const certificateFormObj = [
 
 
 const emailFormObj = [
-    {
-	el:"h2",
-	html:"SMTP Server"
-    },
-    {
-	el: "fieldset",
-	html: "",
-	children:[
-	    {
-		el: "legend",
-		html: "Settings"
-	    },
-	    {
-		el: "input",
-		type: "email",
-		label: "EmailEmail",
-		name: "Email Address",
-		description: "Your email address",
-		placeholder: "Enter your email address",
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "EmailServer",
-		name: "Server Name",
-		description: "The email server's address",
-		placeholder: "Enter the email server's address",
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "EmailServerPort",
-		name: "Port",
-		description: "The email server's port number",
-		placeholder: "Enter email server's port number",
-	    },
-	]
-    },
-    {
-	el: "fieldset",
-	html: "",
-	children:[
-	    {
-		el: "legend",
-		html: "Security and Authentication"
-	    },
+    {el:"h2",html:"Email"},
+    {el:"fieldset",html:"",children:[
+        {el:"legend",html:"Settings"},
+        {el:"select",label:"EmailProvider",name:"Send with"},
+        {el:"input",type:"email",label:"EmailEmail",name:"Email Address",description:"Sender and default test recipient",
+         placeholder:"Enter your email address"}
+    ]},
+    {el:"fieldset",id:"MailServer",html:"",children:[
+        {el:"legend",html:"SMTP Server"},
+        {el:"input",type:"text",label:"EmailServer",name:"Server Name",placeholder:"SMTP server address"},
+        {el:"input",type:"text",label:"EmailServerPort",name:"Port",placeholder:"SMTP port number"},
+        {el:"div",id:"MailPassword",html:"",children:[
+            {el:"input",type:"text",label:"EmailUsername",name:"Username",placeholder:"If the server requires authentication"},
+            {el:"input",type:"password",label:"EmailPassword",name:"Password",placeholder:"Required with username",
+             autocomplete:"new-password"}
+        ]},
+        {el:"fieldset",html:"",children:[
+            {el:"legend",html:"Connection Security"},
+            {el:"input",type:"radio",label:"EmailNone",rname:"None",name:"EmailConnsec",value:"none"},
+            {el:"input",type:"radio",label:"EmailTLS",rname:"TLS",name:"EmailConnsec",value:"tls"},
+            {el:"input",type:"radio",label:"EmailSTARTTLS",rname:"STARTTLS",name:"EmailConnsec",value:"starttls"}
+        ]}
+    ]},
+    {el:"input",type:"button",id:"EmailSave",value:"Save (test changes first)"},
+    {el:"input",type:"button",id:"EmailTest",value:"Send test without saving"},
+    {el:"fieldset",id:"MailSetup",html:"",children:[
+        {el:"legend",id:"MailTitle",html:""},
+        {el:"p",id:"MailInfo",html:""},
+        {el:"input",type:"button",id:"MailAdmin",value:"Set up administrator"},
+        {el:"input",type:"text",label:"MailRedirect",name:"Authorized redirect URI",readOnly:true},
+        {el:"div",id:"MailFields",html:""},
+        {el:"div",id:"GmailTools",html:"",children:[
+            {el:"p",html:'<a href="https://realtimelogic.com/ba/doc/en/Xedge.html#gmail" target="_blank" rel="noopener noreferrer">Gmail setup guide</a> · In Testing, add your address under Audience → Test users.'},
+            {el:"input",type:"button",id:"GmailLogin",value:"Use Google Sign-In client"},
+            {el:"input",type:"file",label:"GmailImport",name:"Import Google client JSON (optional)",accept:".json,application/json"},
+        ]},
+        {el:"input",type:"text",label:"MailClient",name:"Client ID"},
+        {el:"input",type:"password",label:"MailSecret",name:"Client secret",autocomplete:"new-password"},
+        {el:"p",id:"MailStatus",html:""},
+        {el:"input",type:"button",id:"MailConnect",value:"Connect"},
+        {el:"input",type:"button",id:"MailTest",value:"Send test"},
+        {el:"input",type:"button",id:"MailCancel",value:"Cancel setup"},
+        {el:"input",type:"button",id:"MailDisconnect",value:"Disconnect"}
+    ]},
+    {el:"fieldset",id:"EmailLog",html:"",children:[
+        {el:"legend",html:"Email Log"},
+        {el:"input",type:"text",label:"EmailSubject",name:"Subject",placeholder:"Default email subject"},
+        {el:"input",type:"number",label:"EmailMaxBuf",name:"Max buffer (bytes)",min:1},
+        {el:"input",type:"number",label:"EmailMaxTime",name:"Max time (hours)",min:1},
+        {el:"input",type:"checkbox",class:"switch",label:"EmailEnableLog",name:"Enable sending logs by email"},
+        {el:"input",type:"button",id:"EmailLogSave",value:"Save log settings"}
+    ]}
+];
 
-	    {
-		el: "input",
-		type: "text",
-		label: "EmailUsername",
-		name: "Username",
-		description: "Set the username if the SMTP server requires authentication",
-		placeholder: "Enter your username",
-	    },
-	    {
-		el: "input",
-		type: "password",
-		label: "EmailPassword",
-		name: "Password",
-		description: "Must be set if you set a username",
-		placeholder: "Enter your password"
-	    },
-	    {
-		el: "fieldset",
-		html: "",
-		children:[
-		    {
-			el: "legend",
-			html: "Connection Security"
-		    },
-		    {
-			el: "input",
-			type: "radio",
-			label: "EmailNone",
-			rname:"None",
-			name:"EmailConnsec",
-			value: "none"
-		    },
-		    {
-			el: "input",
-			type: "radio",
-			label: "EmailTLS",
-			rname:"TLS",
-			checked:"true",
-			name: "EmailConnsec",
-			value: "tls"
-		    },
-		    {
-			el: "input",
-			type: "radio",
-			label: "EmailSTARTTLS",
-			rname:"STARTTLS",
-			name: "EmailConnsec",
-			value: "starttls"
-		    }
-		]
-	    }
-	]
-    },
-    {
-	id: "EmailSave",
-	el: "input",
-	type: "button",
-	value: "Save"
-    },
-    {
-	el: "fieldset",
-	html: "",
-	children:[
-	    {
-		el: "legend",
-		html: "Email Log"
-	    },
-	    {
-		el: "input",
-		type: "text",
-		label: "EmailSubject",
-		name: "Subject",
-		description: "The default email subject",
-		placeholder: "Enter the default email subject",
-	    },
-	    {
-		el: "input",
-		type: "number",
-		label: "EmailMaxBuf",
-		name: "Max buffer",
-		description: "The maximum number of bytes to buffer before sending email",
-		placeholder: "Max bytes to buffer"
-	    },
-	    {
-		el: "input",
-		type: "number",
-		label: "EmailMaxTime",
-		name: "Max time",
-		description: "The maximum time in hours to wait before sending email",
-		placeholder: "Max time in hours"
-	    },
+const mailProviders={
+    smtp:{name:"SMTP server",server:true},
+    gmail:{name:"Gmail",google:true,info:"Use a Google Web client and the account above."},
+    microsoft365:{name:"Microsoft 365",info:"Allow SMTP AUTH and grant SMTP.Send.",
+        fields:{tenant:"Directory (tenant) ID"}},
+    outlook:{name:"Outlook.com",info:"Allow personal Microsoft accounts and grant SMTP.Send."},
+    custom:{name:"Custom SMTP",server:true,info:"Use HTTPS endpoints, XOAUTH2 and offline access.",
+        fields:{issuer:"Issuer URL",authorization_endpoint:"Authorization URL",token_endpoint:"Token URL",
+                scope:"Scopes (space-separated)"}}
+};
 
-	    {
-		el:"input",
-		type: "checkbox",
-		class:"switch",
-		label: "EmailEnableLog",
-		name: "Enable",
-		description: "Enable sending logs by email",
-	    },
-	]
+function emailSettings(cfg) {
+    const e={},form=mkForm(emailFormObj,e),dialog=oauthDialog("mailauth");
+    const tab=createEditor(" Email",null,null,form,()=>dialog.close(!sending));
+    const connected=!!cfg.provider,secure=location.protocol=="https:" || location.hostname=="localhost";
+    const enabled=secure && cfg.admin,provider=e.EmailProvider;
+    const email=()=>e.EmailEmail.value.trim();
+    const server=()=>({server:e.EmailServer.value.trim(),port:e.EmailServerPort.value.trim(),
+        connsec:q("input:checked",e.MailServer).value});
+    const account=()=>({provider:provider.value,email:email()});
+    let sending=false,useLogin=false,option,path;
+
+    for(const [key,p] of Object.entries(mailProviders))
+        provider.add(new Option(p.name+(key=="smtp"?"":" (OAuth 2.0)"),key));
+    provider.value=cfg.selected || cfg.provider || "smtp";
+    e.EmailEmail.value=cfg.email || "";
+    e.EmailUsername.value=cfg.user || "";
+    if(cfg.hasPassword) e.EmailPassword.placeholder="Leave blank to keep password";
+    e.EmailSubject.value=cfg.subject;
+    e.EmailMaxBuf.value=cfg.maxbuf;
+    e.EmailMaxTime.value=cfg.maxtime;
+    e.EmailEnableLog.checked=cfg.enablelog;
+    e.MailRedirect.onclick=()=>e.MailRedirect.select();
+    e.MailStatus.setAttribute("role","status");
+    e.MailAdmin.hidden=cfg.admin || !secure;
+    e.MailAdmin.onclick=openAuthentication;
+    e.MailConnect.hidden=!cfg.admin;
+    e.MailDisconnect.hidden=!connected;
+    e.GmailLogin.hidden=!cfg.googleClient;
+
+    function choose(){
+        const key=provider.value,smtp=key=="smtp",saved=key==(cfg.provider || "smtp");
+        option=mailProviders[key];
+        e.MailServer.hidden=!option.server || !smtp && !enabled;
+        e.MailPassword.hidden=e.EmailNone.disabled=e.EmailSave.hidden=e.EmailTest.hidden=!smtp;
+        e.EmailServer.value=saved && cfg.server || "";
+        e.EmailServerPort.value=saved && cfg.port || (smtp?"":"587");
+        const mode=saved && cfg.connsec || (smtp?"tls":"starttls");
+        for(const radio of [e.EmailNone,e.EmailTLS,e.EmailSTARTTLS]) radio.checked=radio.value==mode;
+        e.MailSetup.hidden=smtp;
+        e.EmailLog.hidden=!smtp && !connected;
+        e.MailTitle.textContent=option.name+" with OAuth 2.0";
+        e.MailInfo.textContent=!secure?"Use HTTPS or http://localhost.":
+            !cfg.admin?"Configure authentication and sign in.":option.info;
+        path="/rtl/private/"+(option.google?"gmail":"mail")+".lsp";
+        e.MailRedirect.value=secure?location.origin+path:"";
+        e.GmailTools.hidden=!option.google || !enabled;
+        e.MailFields.replaceChildren();
+        if(enabled) for(const k in option.fields) {
+            mkForm([{el:"input",type:"text",label:"Mail_"+k,name:option.fields[k]}],e,e.MailFields);
+            e["Mail_"+k].value=saved && cfg[k] || "";
+        }
+        e.MailClient.value=saved && cfg.client_id || "";
+        e.MailSecret.value="";
+        useLogin=false;
+        e.MailConnect.value=(connected?"Reconnect ":"Connect ")+option.name;
+        e.MailDisconnect.value="Disconnect "+option.name;
+        reset();
     }
-]
-
-
-
+    function update(message){
+        const {ready,waiting}=dialog;
+        provider.disabled=connected || sending;
+        e.MailSetup.disabled=e.MailServer.disabled=e.EmailEmail.disabled=sending;
+        e.MailSecret.placeholder=useLogin?"Use saved Google Sign-In secret":connected?"Leave blank to keep secret":"";
+        e.MailClient.disabled=e.MailSecret.disabled=!enabled;
+        e.MailConnect.disabled=!enabled || waiting;
+        e.MailCancel.hidden=(!waiting && !ready) || sending;
+        e.MailTest.hidden=!ready && (!connected || waiting || cfg.email!=email());
+        e.MailTest.value=ready?"Send test and save":"Send test";
+        e.MailTest.disabled=e.MailDisconnect.disabled=!enabled;
+        e.MailStatus.textContent=message || (connected?"Connected for "+cfg.email+". Disconnect to switch providers.":"");
+    }
+    function reset(){dialog.close();update();}
+    e.MailCancel.onclick=reset;
+    provider.onchange=choose;
+    e.EmailEmail.oninput=e.MailServer.oninput=e.MailFields.oninput=reset;
+    e.MailClient.oninput=e.MailSecret.oninput=()=>{useLogin=false;reset();};
+    e.GmailLogin.onclick=()=>{
+        dialog.close();
+        useLogin=true;
+        e.MailClient.value=cfg.googleClient;
+        e.MailSecret.value="";
+        update("Add this redirect URI to the sign-in client.");
+    };
+    e.GmailImport.onchange=async()=>{
+        const file=e.GmailImport.files[0];
+        if(!file) return;
+        e.GmailImport.value="";
+        useLogin=false;
+        e.MailClient.value=e.MailSecret.value="";
+        reset();
+        try {
+            if(file.size>16384) throw Error();
+            const web=JSON.parse(await file.text()).web;
+            if(!web || typeof web.client_id!="string" || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(web.client_id) ||
+               typeof web.client_secret!="string" || !/^[!-~]{1,512}$/.test(web.client_secret)) throw Error();
+            if(!form.isConnected || !option.google || sending || dialog.waiting) return;
+            e.MailClient.value=web.client_id;
+            e.MailSecret.value=web.client_secret;
+            update(Array.isArray(web.redirect_uris) && web.redirect_uris.includes(e.MailRedirect.value) ?
+                "Google client loaded. Select Connect Gmail." : "Check that the redirect URI above is registered in Google Cloud.");
+        } catch {
+            update("Select the Web application JSON downloaded from Google Cloud.");
+        }
+    };
+    choose();
+    e.MailConnect.onclick=()=>{
+        if(!e.EmailEmail.value || !e.EmailEmail.reportValidity()) return alert("Enter your email address.");
+        const data={...account(),client_id:e.MailClient.value.trim(),client_secret:e.MailSecret.value.trim(),use_login:useLogin};
+        if(!data.client_id || !connected && !useLogin && !data.client_secret)
+            return update(option.google?"Import Web client JSON or enter the client ID and secret.":"Enter the client ID and secret.");
+        if(option.server) Object.assign(data,server());
+        for(const k in option.fields) data[k]=e["Mail_"+k].value.trim();
+        if(dialog.start(path,data,e.MailSecret,ok=>update(ok?
+            "Permission granted. Send one test to "+email()+" to save. Automatic log emails will be off.":"")))
+            update("Waiting for authorization…");
+    };
+    e.MailTest.onclick=()=>{
+        const save=dialog.ready;
+        sending=true;
+        update("Sending one test message to "+email()+"…");
+        dialog.send(save?"save":"test",r=>{
+            sending=false;
+            if(!r) return update("Check delivery before trying again.");
+            const accepted=option.name+" accepted the test message.";
+            if(!save) return update(accepted);
+            dialog.close(false);
+            closeEditor(tab);
+            alert(accepted+" Email settings saved.");
+        },account());
+    };
+    e.MailDisconnect.onclick=()=>{
+        if(confirm("Remove "+option.name+" credentials and stop sending mail from Xedge?"))
+            dialog.send("disconnect",r=>{if(r) closeEditor(tab);},{email:cfg.email,provider:cfg.provider});
+    };
+    e.EmailSave.onclick=e.EmailTest.onclick=ev=>{
+        const test=ev.target==e.EmailTest;
+        e.EmailSave.disabled=e.EmailTest.disabled=true;
+        sendCmd("smtp",r=>{
+            e.EmailSave.disabled=e.EmailTest.disabled=false;
+            if(r) test?alert("SMTP server accepted the test message."):closeEditor(tab);
+        },{...server(),test,email:email(),user:e.EmailUsername.value.trim(),password:e.EmailPassword.value});
+    };
+    e.EmailLogSave.onclick=e.EmailEnableLog.onclick=ev=>sendCmd("elog",r=>{
+        if(ev.target==e.EmailLogSave) {if(r) closeEditor(tab);}
+        else if(!r) e.EmailEnableLog.checked=!e.EmailEnableLog.checked;
+    },{enablelog:e.EmailEnableLog.checked,subject:e.EmailSubject.value,
+       maxbuf:e.EmailMaxBuf.value,maxtime:e.EmailMaxTime.value});
+}
 
 /* Builds and displays the configuration option's context menu when the
    user clicks on the 3-dot icon.
@@ -1477,10 +1579,7 @@ function ideCfg(e) {
 	createEditor("LuaShell",null,(data,cb)=>sendCmd("execLua", cb, {code:data}));
     });
     if( ! nodisk ) {
-	add("Authentication",()=>{
-	    diaHide();
-            sendCmd("credentials",r=>r && sendCmd("openid",s=>s && authentication(r.data.name,s.data)));
-        });
+	add("Authentication",openAuthentication);
 	add("Automatic TLS Certificates",()=>{
 	    diaShow(e).replaceChildren(el('p',{text:"Waiting for online server..."}));
 	    sendAcmeCmd("isreg",(rsp)=>{
@@ -1655,45 +1754,7 @@ function ideCfg(e) {
 		};
 	    });
 	});
-	add("SMTP Server",()=>{
-	    let elems={};
-	    let editorId=createEditor(" SMTP Server",null,null,mkForm(emailFormObj,elems));
-	    sendCmd("smtp",(rsp)=>{
-		if(!rsp) return;
-		let x=s=>s??"";
-		elems.EmailEmail.value=x(rsp.email);
-		elems.EmailServer.value=x(rsp.server);
-		elems.EmailServerPort.value=x(rsp.port);
-		elems.EmailUsername.value=x(rsp.user);
-		elems.EmailPassword.value=x(rsp.password);
-		if(rsp.connsec)
-		    document.querySelector(`input[name="EmailConnsec"][value="${rsp.connsec}"]`).checked=true;
-		elems.EmailSubject.value=x(rsp.subject);
-		elems.EmailMaxBuf.value=x(rsp.maxbuf);
-		elems.EmailMaxTime.value=x(rsp.maxtime);
-		elems.EmailEnableLog.checked=rsp.enablelog;
-	    });
-	    elems.EmailSave.onclick=()=>{
-		let d={
-		    email:elems.EmailEmail.value.trim(),
-		    server:elems.EmailServer.value.trim(),
-		    port:elems.EmailServerPort.value.trim(),
-		    user:elems.EmailUsername.value.trim(),
-		    password:elems.EmailPassword.value.trim(),
-		    connsec:document.querySelector('input[name="EmailConnsec"]:checked').value
-		};
-		sendCmd("smtp",(rsp)=>{if(rsp) closeEditor(editorId);},d);
-	    };
-	    elems.EmailEnableLog.onclick=()=>{
-		let d={
-		    enablelog:elems.EmailEnableLog.checked,
-		    subject:elems.EmailSubject.value,
-		    maxbuf:elems.EmailMaxBuf.value,
-		    maxtime:elems.EmailMaxTime.value
-		}
-		sendCmd("elog",()=>{}, d);
-	    };
-	});
+	add("Email",()=>sendCmd("smtp",r=>r && emailSettings(r)));
     }
     add("File Server",()=>{diaHide();window.open('apps/', '_blank')});
     add("Xedge Documentation",()=>{diaHide();window.open('https://realtimelogic.com/ba/doc/?url=Xedge.html', '_blank')});

@@ -46,7 +46,9 @@ local function tpm(gpkey,upkey)
    end
    local function tpmHaskey(kname) return keys[kname] and true or false end
    local function tpmSharkcert(kname,certdata) return sharkcert(certdata,tpmGetKey(kname)) end
-   require"acme/engine".setTPM{jwtsign=tpmJwtsign,keyparams=tpmKeyparams,createcsr=tpmCreatecsr,createkey=tpmCreatekey,haskey=tpmHaskey}
+   -- Older resource packages register through the complete engine.
+   local engine=require"acme/_util".engine or require"acme/engine"
+   engine.setTPM{jwtsign=tpmJwtsign,keyparams=tpmKeyparams,createcsr=tpmCreatecsr,createkey=tpmCreatekey,haskey=tpmHaskey}
    local t={
       haskey=tpmHaskey, createkey=tpmCreatekey, createcsr=tpmCreatecsr,
       createcertificate=tpmCreatecertificate, sign=tpmSign, jwtsign=tpmJwtsign,

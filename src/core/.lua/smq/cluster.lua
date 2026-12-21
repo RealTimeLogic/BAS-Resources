@@ -10,13 +10,13 @@ local next=next
 local type=type
 local _G=_G
 
-local MsgSubscribe   = 1
-local MsgSubTopic    = 3
-local MsgSubTopicAck = 4
-local MsgPublish     = 5
-local MsgUnsubscribe = 7
-local MsgRelease     = 8
-local MsgPubSrv	     = 10
+local MsgSubscribe <const> = 1
+local MsgSubTopic <const> = 3
+local MsgSubTopicAck <const> = 4
+local MsgPublish <const> = 5
+local MsgUnsubscribe <const> = 7
+local MsgRelease <const> = 8
+local MsgPubSrv <const> = 10
 
 
 local MTL = require"smq/mtl"

@@ -3,20 +3,20 @@
 local fmt,schar,sbyte,ssub=string.format,string.char,string.byte,string.sub
 local h2n,n2h=ba.socket.h2n,ba.socket.n2h
 
-local MQTT_CONNECT     = 0x01 << 4
-local MQTT_CONACK      = 0x02 << 4
-local MQTT_PUBLISH     = 0x03 << 4
+local MQTT_CONNECT <const> = 0x10
+local MQTT_CONACK <const> = 0x20
+local MQTT_PUBLISH <const> = 0x30
 --local MQTT_PUBACK	 = 0x04 << 4
 --local MQTT_PUBREC	 = 0x05 << 4
 --local MQTT_PUBREL	 = 0x06 << 4
 --local MQTT_PUBCOMP	 = 0x07 << 4
-local MQTT_SUBSCRIBE   = 0x08 << 4
-local MQTT_SUBACK      = 0x09 << 4
-local MQTT_UNSUBSCRIBE = 0x0a << 4
-local MQTT_UNSUBACK    = 0x0b << 4
-local MQTT_PINGREQ     = 0x0c << 4
-local MQTT_PINGRESP    = 0x0d << 4
-local MQTT_DISCONNECT  = 0x0e << 4
+local MQTT_SUBSCRIBE <const> = 0x80
+local MQTT_SUBACK <const> = 0x90
+local MQTT_UNSUBSCRIBE <const> = 0xa0
+local MQTT_UNSUBACK <const> = 0xb0
+local MQTT_PINGREQ <const> = 0xc0
+local MQTT_PINGRESP <const> = 0xd0
+local MQTT_DISCONNECT <const> = 0xe0
 
 
 local function fmtArgErr(argno,func,exp,got)

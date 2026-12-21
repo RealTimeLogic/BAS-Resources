@@ -11,12 +11,8 @@
 -- again. Values returned to callers are copied to keep stored deltas isolated
 -- from later mutations.
 
-local BinaryDecoder = require("opcua.binary.decoder")
-local BinaryEncoder = require("opcua.binary.encoder")
 local compat = require("opcua.compat")
 local const = require("opcua.const")
-local ModelEncoding = require("opcua.model.encoding")
-local Queue = require("opcua.binary.queue")
 local StatusCode = require("opcua.status_codes")
 local tools = require("opcua.tools")
 
@@ -24,7 +20,7 @@ local BadEncodingError = StatusCode.BadEncodingError
 local BadOutOfMemory = StatusCode.BadOutOfMemory
 local AttributeId = const.AttributeId
 local Good = StatusCode.Good
-local BUFFER_SIZE = 256
+local BUFFER_SIZE <const> = 256
 
 local Node = {}
 Node.__index = Node
@@ -199,17 +195,43 @@ local function normalizedDataValue(value)
   return copy
 end
 
-local function createCodecs(self, bufferSize)
-  self.bufferSize = bufferSize
-  self.queue = Queue.new(bufferSize)
-  self.encoder = BinaryEncoder.new(self.queue)
-  self.decoder = BinaryDecoder.new(self.queue)
+local function setContexts(self, encoder, decoder)
   if self.model then
-    self.encoderContext =
-      ModelEncoding.CreateEncoder(self.model, self.encoder, "Binary")
-    self.decoderContext =
-      ModelEncoding.CreateDecoder(self.model, self.decoder, "Binary")
+    local encoding = require("opcua.model.encoding")
+    self.encoderContext = encoding.CreateEncoder(self.model, encoder, "Binary")
+    self.decoderContext = encoding.CreateDecoder(self.model, decoder, "Binary")
+  else
+    self.encoderContext = nil
+    self.decoderContext = nil
   end
+end
+
+local function createCodecs(self, size)
+  local queue = require("opcua.binary.queue").new(size)
+  local encoder = require("opcua.binary.encoder").new(queue)
+  local decoder = require("opcua.binary.decoder").new(queue)
+  setContexts(self, encoder, decoder)
+  self.decoder = decoder
+  self.encoder = encoder
+  self.queue = queue
+  self.bufferSize = size
+  setmetatable(self, Provider)
+end
+
+-- Direct access to the existing codec fields must work even before the first value.
+local lazy = {}
+function lazy:__index(key)
+  if key == "queue" or key == "encoder" or key == "decoder" or key == "bufferSize" or
+      (key == "encoderContext" or key == "decoderContext") and self.model then
+    createCodecs(self, BUFFER_SIZE)
+    return self[key]
+  end
+  return Provider[key]
+end
+
+function lazy:__pairs()
+  createCodecs(self, BUFFER_SIZE)
+  return next, self, nil
 end
 
 -- Provider methods.
@@ -219,15 +241,7 @@ end
 function Provider:setModel(model)
   self.model = model
   self.typeInfos = {}
-  if model then
-    self.encoderContext =
-      ModelEncoding.CreateEncoder(model, self.encoder, "Binary")
-    self.decoderContext =
-      ModelEncoding.CreateDecoder(model, self.decoder, "Binary")
-  else
-    self.encoderContext = nil
-    self.decoderContext = nil
-  end
+  if rawget(self, "queue") then setContexts(self, self.encoder, self.decoder) end
 end
 
 -- Encode a DataValue for compact storage, growing the shared buffer as needed.
@@ -463,24 +477,16 @@ function Provider:reset()
   self.typeInfos = {}
 end
 
-local function new()
-  local provider = setmetatable({
-    encodeValues = true,
+local function new(options)
+  return setmetatable({
+    encodeValues = not options or options.encodeValues ~= false,
     nodes = {},
     typeInfos = {},
     RESET = RESET,
-  }, Provider)
-  createCodecs(provider, BUFFER_SIZE)
-  return provider
+  }, lazy)
 end
 
 return {
-  new = function(options)
-    local provider = new()
-    if options and options.encodeValues == false then
-      provider.encodeValues = false
-    end
-    return provider
-  end,
+  new = new,
   RESET = RESET,
 }

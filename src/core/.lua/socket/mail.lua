@@ -5,12 +5,12 @@ Copyright (C) Real-Time Logic 2026
 local socket = require"socket"
 local ltn12 = require"ltn12"
 local mime = require"mime"
-local smtp=require "socket.smtp"
+local message=require"socket._message"
 
 local fmt=string.format
 local tinsert,tconcat=table.insert,table.concat
 local ba,error,type,setmetatable,pairs,ipairs=ba,error,type,setmetatable,pairs,ipairs
-local G=_G
+local G,require,package=_G,require,package
 local _ENV={}
 
 local function checkAttr(t,attr,info,level)
@@ -197,7 +197,8 @@ function socket.mailmessage(t,includeBcc)
    if t.attach then
       attach(mainmsg.body,t.attach)
    end
-   return smtp.message(mainmsg),mainmsg.headers["content-transfer-encoding"]=="8bit"
+   local smtp=package.loaded["socket.smtp"]
+   return message(mainmsg,smtp and smtp.ZONE),mainmsg.headers["content-transfer-encoding"]=="8bit"
 end
 
 function mailM.__index:send(t)
@@ -218,7 +219,7 @@ function mailM.__index:send(t)
    }
    addrSmtpT(t.cc, mt.rcpt)
    addrSmtpT(t.bcc, mt.rcpt)
-   return smtp.send(mt)
+   return require"socket.smtp".send(mt)
 end
 
 function socket.mail(t)

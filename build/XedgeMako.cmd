@@ -22,23 +22,7 @@ rem ACME modules are supplied by the matching Mako resource package.
 del /q README.md .config
 rmdir /s /q .certificate
 
-if /i "%MinifyXedgeZip%"=="yes" set "userResponse=y"
-if /i "%MinifyXedgeZip%"=="no" set "userResponse=n"
-if not defined userResponse set /p "userResponse=Do you want to minify the JS and CSS files (requires Node and npm) (y/n)? "
-if /i "%userResponse%"=="y" (
-   where /q npm
-   if ERRORLEVEL 1 (
-      echo npm not found in the path. Skipping minification.
-   ) else (
-      call npm install --silent || goto BuildFailed
-      call npm run minify-xedge || goto BuildFailed
-   )
-) else (
-   echo Minification skipped.
-)
-
-echo Creating the zip file
-call "%~dp0resource-zip.cmd" "../Xedge.zip" no || goto BuildFailed
+call "%~dp0resource-zip.cmd" "../Xedge.zip" no xedge || goto BuildFailed
 cd .. || goto BuildFailed
 echo Created %~dp0Xedge.zip
 popd

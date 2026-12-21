@@ -7,12 +7,12 @@ local sfind = string.find
 local tins = table.insert
 local tconcat = table.concat
 
-local TwoByte = 0
-local FourByte = 1
-local Numeric = 2
-local String = 3
-local Guid = 4
-local ByteString = 5
+local TwoByte <const> = 0
+local FourByte <const> = 1
+local Numeric <const> = 2
+local String <const> = 3
+local Guid <const> = 4
+local ByteString <const> = 5
 
 local function begins(s, i)
   return sub(s, 1, #i) == i

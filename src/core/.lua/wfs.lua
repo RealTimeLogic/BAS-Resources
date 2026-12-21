@@ -8,28 +8,18 @@ local function trim(s)
 end
 
 local function isAjaxReq(_ENV)
-   if jsonrsp or (cmd.header and cmd:header"x-requested-with") then
-      return true
-   end
-   return false
+   return jsonrsp or cmd.header and cmd:header"x-requested-with"
 end
 
 local function getLockOwner(_ENV,rel)
-   local owner
    local xml,time=dav:lockmgr(rel,true)
-   if xml then
-      owner=xml:match"href%s*>([^<]+)<"
-   end
-   owner=owner or "unknown"
-   time=time or 0
-   return owner,time
+   return xml and xml:match"href%s*>([^<]+)<" or "unknown",time or 0
 end
-
 
 local function checklock(_ENV,rel)
    if dav:lockmgr(rel) then
       local owner=getLockOwner(_ENV,rel)
-      owner = " by "..owner or ""
+      owner = " by "..owner
       if not cmd.write then cmd=cmd:response() end
       cmd:setstatus(403)
       if isAjaxReq(_ENV) then
@@ -42,50 +32,37 @@ local function checklock(_ENV,rel)
 end
 
 local function sendresp(_ENV,emsg,ok,err,exterr)
-   local function send(data)
-      local len=data and #data or 0
-      cmd:setcontentlength(len)
-      if data then cmd:send(data,len) end
-   end
+   local data
    local ajax = isAjaxReq(_ENV)
    if ajax then
       cmd:setheader("Content-Type","application/json")
    end
    if ok then
-      send(ajax and jEnc{ok=true} or "ok")
+      data=ajax and jEnc{ok=true} or "ok"
    else
       if type(emsg) == "function" then emsg=emsg() end
-      local e2info={
-	 invalidname="Invalid name",
-	 notfound="Not found",
-	 exist="Resource exist",
-	 enoent="No such file or directory",
-	 noaccess="No file system access",
-	 notempty="Directory not empty",
-	 ioerror="File system error",
-	 nospace="No space left on file system"
-      }
-      local info=e2info[err]
-      info = info or err
+      local info,status=err,503
+      if err=="invalidname" then info,status="Invalid name",400
+      elseif err=="notfound" then info,status="Not found",404
+      elseif err=="exist" then info,status="Resource exist",405
+      elseif err=="enoent" then info,status="No such file or directory",409
+      elseif err=="noaccess" then info,status="No file system access",403
+      elseif err=="notempty" then info,status="Directory not empty",409
+      elseif err=="ioerror" then info="File system error"
+      elseif err=="nospace" then info="No space left on file system" end
       if exterr and #exterr > 1 then
 	 info=fmt("%s.\n%s",info,exterr)
       end
-      local e2http={
-	 invalidname=400,
-	 notfound=404,
-	 exist=405,
-	 enoent=409,
-	 noaccess=403,
-	 notempty=409,
-	 nospace=503,
-      }
-      cmd:setstatus(e2http[err] or 503)
+      cmd:setstatus(status)
       if ajax then
-	 send(jEnc{err=err,emsg=fmt("%s: %s.",emsg,info)})
+         data=jEnc{err=err,emsg=fmt("%s: %s.",emsg,info)}
       else
-	 send(fmt("Operation failed:\n%s.\n%s.",emsg,info))
+         data=fmt("Operation failed:\n%s.\n%s.",emsg,info)
       end
    end
+   local len=data and #data or 0
+   cmd:setcontentlength(len)
+   if data then cmd:send(data,len) end
    cmd:abort()
 end
 
@@ -152,17 +129,9 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
 
    local function sessionuri(_ENV,rel)
       authorize(_ENV,rel,"PROPFIND",true)
-      local id
-      local uri
-      if hasSesUri then
-	 local s = cmd:session()
-	 id = s and s:id(true)
-      end
-      if id then
-	 uri=fmt("%s%s/%s",resrdr:baseuri(),id,rel)
-      else
-	 uri=fmt("%s%s",resrdr:baseuri(),rel)
-      end
+      local s=hasSesUri and cmd:session()
+      local id=s and s:id(true)
+      local uri=resrdr:baseuri()..(id and id.."/" or "")..rel
       cmd:json{tmo=id and sesTmo or 0,uri=uri}
    end
 
@@ -171,20 +140,17 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
       authorize(_ENV, rel, "PROPFIND",true)
       response:setheader("Content-Type","application/json")
       if hasSesUri then response:setheader("BaWfsSes","1") end
-      local isFirst=true
       cmd:write"["
       local function action()
-	 for name,isdir,time,size in io:files(rel,true) do
-	    if not nolist[name] then
-	       if isFirst then
-		  isFirst=false
-	       else
-		  cmd:write","
-	       end
-	       cmd:write(jEnc({n=name,s=(isdir and -1 or size),t=time}))
-	    end
-	 end
-	 return true
+         local row={}
+         for name,isdir,time,size in io:files(rel,true) do
+            if not nolist[name] then
+               if row.n then cmd:write"," end
+               row.n,row.s,row.t=name,isdir and -1 or size,time
+               cmd:write(jEnc(row))
+            end
+         end
+         return true
       end
       local ok,err=pcall(action)
       if not ok then manageFilesErr(_ENV,err) end
@@ -270,74 +236,56 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
    end
 
    local function getlock(_ENV,rel)
-      local owner,time
-      local name = cmd:data("name")
+      local name=cmd:data"name"
       if not name then sendresp(_ENV,"Missing lock name",false,"invalidname") end
       local pn=normalizepath(_ENV,rel..name)
       authorize(_ENV,pn,"PROPFIND",true)
-      if dav:lockmgr(pn) then
-	 owner,time=getLockOwner(_ENV,pn)
-      else
-	 local st = io:stat(pn)
-	 if st and st.isdir then
-	    if pn:sub(-1) == "/" then
-	       pn=pn:sub(1,-2)
-	       if dav:lockmgr(pn) then
-		  owner,time=getLockOwner(_ENV,pn)
-	       end
-	    end
-	 end
+      local locked=dav:lockmgr(pn)
+      if not locked and pn:sub(-1)=="/" then
+         local st=io:stat(pn)
+         if st and st.isdir then
+            pn=pn:sub(1,-2)
+            locked=dav:lockmgr(pn)
+         end
       end
-      if owner then
-	 cmd:json{owner=owner,time=time}
-      end
-      cmd:json{notlocked=true}
+      if not locked then return cmd:json{notlocked=true} end
+      local owner,time=getLockOwner(_ENV,pn)
+      cmd:json{owner=owner,time=time}
    end
 
-   local function getlocks(_ENV,rel)
-      local files={}
+   local function locks(_ENV,rel,action)
+      local files,seconds
+      if action=="getlocks" then
+         files={}
+      elseif action=="lock" then
+         local expiry=tonumber(cmd:data"time" or 0)
+         local now=os.time()
+         if not (expiry and expiry>now) then return cmd:json{ok=true} end
+         seconds=expiry-now
+      end
       for n,v in request:datapairs() do
-	 if n=="n" then
-	    local name=normalizepath(_ENV,rel..v)
-	    authorize(_ENV,name,"PROPFIND",true)
-	    local st = io:stat(name)
-	    if st and not st.isdir then
-	       tinsert(files, {n=v,l=dav:lockmgr(name) and getLockOwner(_ENV,name) or false})
-	    end
-	 end
+         if n=="n" then
+            local name=normalizepath(_ENV,rel..v)
+            if files then
+               authorize(_ENV,name,"PROPFIND",true)
+            else
+               authorize(_ENV,name,"PUT")
+            end
+            if action=="unlock" then
+               if dav:lockmgr(name) then dav:lockmgr(name,false) end
+            else
+               local st=io:stat(name)
+               if st and not st.isdir then
+                  if files then
+                     tinsert(files,{n=v,l=dav:lockmgr(name) and getLockOwner(_ENV,name) or false})
+                  elseif not dav:lockmgr(name) then
+                     dav:lockmgr(name,cmd,seconds)
+                  end
+               end
+            end
+         end
       end
-      cmd:json{files=files}
-   end
-
-   local function lock(_ENV,rel)
-      local time=tonumber(cmd:data"time" or 0)
-      local tnow=os.time()
-      if time and time > tnow then
-	 for n,v in request:datapairs() do
-	    if n=="n" then
-	       local name=normalizepath(_ENV,rel..v)
-	       authorize(_ENV,name,"PUT")
-	       local st = io:stat(name)
-	       if st and not st.isdir and not dav:lockmgr(name) then
-		  dav:lockmgr(name,cmd,time - tnow)
-	       end
-	    end
-	 end
-      end
-      cmd:json{ok=true}
-   end
-
-   local function unlock(_ENV,rel)
-      for n,v in request:datapairs() do
-	 if n=="n" then
-	    local name=normalizepath(_ENV,rel..v)
-	    authorize(_ENV,name,"PUT")
-	    if dav:lockmgr(name) then
-	       dav:lockmgr(name,false)
-	    end
-	 end
-      end
-      cmd:json{ok=true}
+      cmd:json(files and {files=files} or {ok=true})
    end
 
    local dircmd={
@@ -347,9 +295,7 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
       mkdirt=mkdir,
       rmt=remove,
       getlock=getlock,
-      getlocks=getlocks,
-      unlock=unlock,
-      lock=lock,
+      getlocks=locks,lock=locks,unlock=locks,
    }
 
    local function commandError(_ENV,rel,err)
@@ -374,7 +320,7 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
 	 return commandError(_ENV,rel,"missingcmd")
       end
       local func = dircmd[c]
-      if func then return func(_ENV,rel,isPost) end
+      if func then return func(_ENV,rel,c) end
       return commandError(_ENV,rel,"badcmd")
    end
 
@@ -482,14 +428,9 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
       local ua,site = request:header"User-Agent",request:header"Sec-Fetch-Site"
       if site and "cross-site" == site then sendresp(_ENV,"Access denied",false,"noaccess") end
       local func=serviceMethods[request:method()]
-      if func then
-	 if ua and ua:find("Mozilla",1,true) then -- Assume WFM client
-	    if not session then authenticate(request,rel) end
-	    return func(_ENV,rel)
-	 end
-      end
-      if func ~= POST then
-	 if dav:service(cmd,rel) then return end -- Accepted
+      -- Handle browser methods and POST directly. Offer all other requests to WebDAV first.
+      if func~=POST and not (func and ua and ua:find("Mozilla",1,true)) then
+         if dav:service(cmd,rel) then return end
       end
       if func then
 	 if not session then authenticate(request,rel) end
@@ -565,11 +506,7 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
 	 error("pageaccessdenied must be a function",2)
       end
       pageaccessdenied=t.pageaccessdenied
-      if not t.tmo or t.tmo == 0 then
-	 sesTmo=nil
-      else
-	 sesTmo=t.tmo
-      end
+      sesTmo=t.tmo~=0 and t.tmo or nil
       filterservice=filter
       setService()
       return {authorize=authorize,io=io}
@@ -597,7 +534,7 @@ function wfs:service(req,rel)
    self.dir:service(req,rel)
 end
 
-local function parseArgs(argv)
+local function create(argv)
    local priority,maxuploads,maxlocks,ix,name,io,lockdir,lspfunc=0,5,20,1
    if "string" == type(argv[ix]) then
       name=argv[ix]
@@ -619,26 +556,28 @@ local function parseArgs(argv)
       ix=ix+2
    end
    if "function" == type(argv[ix]) then lspfunc=argv[ix] end
-   return name,priority,io,lockdir,maxuploads,maxlocks,lspfunc
-end
-
-local function create(...)
-   local dir,setauth,configure=newWFS(parseArgs{...})
+   local dir,setauth,configure=newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
    return G.setmetatable({dir=dir,auth=setauth,cfg=configure}, wfs)
 end
 
-local function wfm(title)
-   title=(title or"WFM"):gsub("&","&amp;"):gsub("<","&lt;")
-   local s=ba.parselsp'<?lsp response:setdefaultheaders()?><!doctype html> <html lang=en> <head> <meta charset=utf-8> <meta name=viewport content="width=device-width,initial-scale=1"> <title><?lsp=title?></title> <link rel=stylesheet href=/rtl/wfm/wfm.css> <style>body{margin:0;background:#252526;--wfm-height:100vh}.wfm{border:0;border-radius:0}</style> </head> <body> <div id=files></div> <script type=module>import{mount,search,text}from"/rtl/wfm/wfm.js";const{rel}=<?lsp=(ba.json.encode{rel=pathname}:gsub("<","\\\\u003c"))?>,l=location;l.pathname.endsWith("/")||history.replaceState(0,"",l.pathname+"/"+l.search+l.hash);const url=new URL("../".repeat(rel.split("/").filter(Boolean).length),l.href);url.search=url.hash="";const manager=mount(document.getElementById("files"),{url:url,path:"/"+rel,history:!0,plugins:[search,text]});manager.ready.catch(console.error)</script>'
-   local func=G.load(s,"WFM","t")
-   return function(env,rel) env.title=title return func(env,rel) end
+-- Emit the page directly so each custom title shares the same renderer.
+local function wfm(text)
+   local escaped=(text or"WFM"):gsub("&","&amp;"):gsub("<","&lt;")
+   return function(_ENV,pathname)
+      _ENV.title=escaped
+      response:setdefaultheaders()
+      _emit('<!doctype html> <html lang=en> <head> <meta charset=utf-8> <meta name=viewport content="width=device-width,initial-scale=1"> <title>')
+      _emit(escaped)
+      _emit('</title> <link rel=stylesheet href=/rtl/wfm/wfm.css> <style>body{margin:0;background:#252526;--wfm-height:100vh}.wfm{border:0;border-radius:0}</style> </head> <body> <div id=files></div> <script type=module>import{mount,search,text}from"/rtl/wfm/wfm.js";const{rel}=')
+      _emit((jEnc{rel=pathname}:gsub("<","\\u003c")))
+      _emit(',l=location;l.pathname.endsWith("/")||history.replaceState(0,"",l.pathname+"/"+l.search+l.hash);const url=new URL("../".repeat(rel.split("/").filter(Boolean).length),l.href);url.search=url.hash="";const manager=mount(document.getElementById("files"),{url:url,path:"/"+rel,history:!0,plugins:[search,text]});manager.ready.catch(console.error)</script>')
+   end
 end
 
-local wfmCache
+local defaultPage=wfm"WFM"
 ba.create.wfs=function(...)
    local a={...}
-   wfmCache=wfmCache or wfm"WFM"
-   tinsert(a,wfmCache)
-   return create(G.table.unpack(a))
+   tinsert(a,defaultPage)
+   return create(a)
 end
-return {create=create,wfm=wfm}
+return {create=function(...) return create{...} end,wfm=wfm}

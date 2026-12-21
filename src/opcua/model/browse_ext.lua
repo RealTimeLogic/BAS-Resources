@@ -6,12 +6,12 @@ local tools = require("opcua.tools")
 local NodeClass = const.NodeClass
 local ValueRank = const.ValueRank
 local BadTypeDefinitionInvalid = StatusCode.BadTypeDefinitionInvalid
-local BaseEventTypeNodeId = "i=2041"
-local ArgumentTypeNodeId = "i=296"
-local PropertyTypeIdNodeId = "i=68"
-local HasComponent = "i=47"
-local HasProperty = "i=46"
-local HasTypeDefinition = "i=40"
+local BaseEventTypeNodeId <const> = "i=2041"
+local ArgumentTypeNodeId <const> = "i=296"
+local PropertyTypeIdNodeId <const> = "i=68"
+local HasComponent <const> = "i=47"
+local HasProperty <const> = "i=46"
+local HasTypeDefinition <const> = "i=40"
 local tins = table.insert
 
 return function(editor, Object, ObjectType, Method, helpers)

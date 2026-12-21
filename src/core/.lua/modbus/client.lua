@@ -3,112 +3,43 @@ local tinsert,tconcat=table.insert,table.concat
 local h2n,n2h,fh2n,fn2h=ba.socket.h2n,ba.socket.n2h,ba.socket.fh2n,ba.socket.fn2h
 
 -- Modbus function codes
-local READ_COILS		    =0x01
-local READ_DISCRETE_INPUTS	    =0x02
-local READ_HOLDING_REGISTERS	    =0x03
-local READ_INPUT_REGISTERS	    =0x04
-local WRITE_SINGLE_COIL		    =0x05
-local WRITE_SINGLE_REGISTER	    =0x06
-local WRITE_MULTIPLE_COILS	    =0x0F
-local WRITE_MULTIPLE_REGISTERS	    =0x10
-local READ_WRITE_MULTIPLE_REGISTERS =0x17
+local READ_COILS <const> = 0x01
+local READ_DISCRETE_INPUTS <const> = 0x02
+local READ_HOLDING_REGISTERS <const> = 0x03
+local READ_INPUT_REGISTERS <const> = 0x04
+local WRITE_SINGLE_COIL <const> = 0x05
+local WRITE_SINGLE_REGISTER <const> = 0x06
+local WRITE_MULTIPLE_COILS <const> = 0x0F
+local WRITE_MULTIPLE_REGISTERS <const> = 0x10
+local READ_WRITE_MULTIPLE_REGISTERS <const> = 0x17
 
 
--- Start: decode type
-local dectypeT = {
-   word=function(data,len)
-	   local t={}
-	   for i=0,len//2-1 do tinsert(t,n2h(2,data,10+(i*2))) end
-	   return t
-	end,
-   dword=function(data,len)
-	   local t={}
-	   for i=0,len//4-1 do tinsert(t,n2h(4,data,10+(i*4))) end
-	   return t
-	 end,
-   float=function(data,len)
-	   local t={}
-	   for i=0,len//4-1 do tinsert(t,fn2h(4,data,10+(i*4))) end
-	   return t
-	 end,
-   double=function(data,len)
-	   local t={}
-	   for i=0,len//8-1 do tinsert(t,fn2h(8,data,10+(i*8))) end
-	   return t
-	  end,
-   string=function(data)
-	     return ssub(data,10)
-	  end,
-}
-local function dectype(data,len,vtype)
-   local func = dectypeT[vtype]
-   return func(data,len)
+-- Register widths are in 16-bit words. Strings are sized in bytes.
+local widths={word=1,dword=2,float=2,double=4}
+local function towordlen(len,t)
+   if t=="string" then return len//2 + (len%2~=0 and 1 or 0) end
+   local width=assert(widths[t],"Invalid value type")
+   return width==1 and len or len*width
 end
--- End: decode type
-
--- Start: encode type
-local enctypeT = {
-   word=function(t)
-	   local rsp={}
-	   for _,v in ipairs(t) do tinsert(rsp,h2n(2,v)) end
-	   return tconcat(rsp)
-	end,
-   dword=function(t)
-	   local rsp={}
-	   for _,v in ipairs(t) do tinsert(rsp,h2n(4,v)) end
-	   return tconcat(rsp)
-	 end,
-   float=function(t)
-	   local rsp={}
-	   for _,v in ipairs(t) do tinsert(rsp,fh2n(4,v)) end
-	   return tconcat(rsp)
-	 end,
-   double=function(t)
-	   local rsp={}
-	   for _,v in ipairs(t) do tinsert(rsp,fh2n(8,v)) end
-	   return tconcat(rsp)
-	  end,
-   string=function(str)
-	     if #str % 2 ~= 0 then return str.."\0" end
-	     return str
-	  end,
-}
-local function enctype(t,vtype)
-   local func = enctypeT[vtype] or enctypeT.word
-   return func(t)
+local function fromwordlen(len,t)
+   return t=="string" and len*2 or len//widths[t]
 end
--- End: encode type
 
--- Start: type size to modbus word len calc
-local towlenT={
-   word=function(len) return len end,
-   dword=function(len) return len*2 end,
-   double=function(len) return len*4 end,
-   string=function(len) return len//2+(len %2 ~= 0 and 1 or 0) end
-}
-towlenT.float=towlenT.dword
-
-local function towordlen(len,vtype)
-   local func = assert(towlenT[vtype],"Invalid value type")
-   return func(len)
+local function dectype(data,len,t)
+   if t=="string" then return ssub(data,10) end
+   local w,decode=widths[t]*2,(t=="float" or t=="double") and fn2h or n2h
+   local out={}
+   for i=0,len//w-1 do tinsert(out,decode(w,data,10+i*w)) end
+   return out
 end
--- End: type size to modbus word len calc
 
--- Start: modbus word len to type size
-local fromwlenT={
-   word=function(len) return len end,
-   dword=function(len) return len//2 end,
-   double=function(len) return len//4 end,
-   string=function(len) return len*2 end
-}
-fromwlenT.float=fromwlenT.dword
-
-local function fromwordlen(len,vtype)
-   local func = fromwlenT[vtype]
-   return func(len)
+local function enctype(values,t)
+   if t=="string" then return #values%2==0 and values or values.."\0" end
+   local w,encode=widths[t]*2,(t=="float" or t=="double") and fh2n or h2n
+   local out={}
+   for _,v in ipairs(values) do tinsert(out,encode(w,v)) end
+   return tconcat(out)
 end
--- End: modbus word len to type size
-
 
 local function fmtArgErr(argno,func,exp,got)
    return fmt("bad argument #%d to '%s' (%s expected, got %s)",

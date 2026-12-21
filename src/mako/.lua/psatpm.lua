@@ -89,7 +89,7 @@ end
 
 -- Mako calls without arguments; Xedge also requests a named configuration key.
 -- The first two arguments belong to the softTPM secret feed and are unused here.
-local setTPM=require"acme/engine".setTPM
+local setTPM=require"acme/_util".engine.setTPM
 return function(_,_,name)
    -- ACME captures private callbacks before applications can replace methods.
    local acme={jwtsign=tpm.jwtsign,keyparams=tpm.keyparams,

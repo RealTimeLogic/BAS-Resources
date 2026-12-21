@@ -4,25 +4,25 @@ local NodeId = require("opcua.node_id")
 local typeInfoResolver = require("opcua.model.type_info")
 
 local AttributeId = const.AttributeId
-local HAS_ENCODING = "i=38"
+local HAS_ENCODING <const> = "i=38"
 
-local MAGIC = "UAPB"
-local VERSION = 1
-local HEADER_SIZE = 80
+local MAGIC <const> = "UAPB"
+local VERSION <const> = 1
+local HEADER_SIZE <const> = 80
 local HEADER_FORMAT =
   "<c4I2I2I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4I4I1I1I1I1I1I1I2"
-local MAX_DEPTH = 64
-local NODE_HAS_FIELDS = 0x80
-local NODE_ATTRIBUTE_COUNT = 0x7F
+local MAX_DEPTH <const> = 64
+local NODE_HAS_FIELDS <const> = 0x80
+local NODE_ATTRIBUTE_COUNT <const> = 0x7F
 
 assert(string.packsize(HEADER_FORMAT) == HEADER_SIZE)
 
-local VALUE_FALSE = 1
-local VALUE_TRUE = 2
-local VALUE_INTEGER = 3
-local VALUE_NUMBER = 4
-local VALUE_STRING = 5
-local VALUE_TABLE = 6
+local VALUE_FALSE <const> = 1
+local VALUE_TRUE <const> = 2
+local VALUE_INTEGER <const> = 3
+local VALUE_NUMBER <const> = 4
+local VALUE_STRING <const> = 5
+local VALUE_TABLE <const> = 6
 
 local function selectSize(maxValueCount)
   if maxValueCount <= 0x100 then
