@@ -11,7 +11,12 @@ pack() {
         "$xlua" "$script_dir/xedgezip.lua" "$archive"
     else
         echo "Creating ZIP with zip (level 9)."
-        zip -D -X -q -u -r -9 "$archive" .
+        # A fixed timestamp, gives identical archives.
+        if [[ -n $SOURCE_DATE_EPOCH ]]; then
+            find . -type f -exec touch -d "@$SOURCE_DATE_EPOCH" {} + || return 1
+        fi
+        # Sort the names. The order returned by the file system can differ.
+        find -L . -type f | LC_ALL=C sort | TZ=UTC zip -D -X -q -9 "$archive" -@
     fi
 }
 
