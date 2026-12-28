@@ -8,7 +8,6 @@ for i in $executables; do
     fi
 done
 
-if [ -f "mako.zip" ]; then rm mako.zip; fi
 if [ -d "MakoBuild" ]; then rm -rf MakoBuild; fi
 
 mkdir MakoBuild || exit 1
@@ -37,7 +36,7 @@ if [ -d "../../../lua-protobuf" ]; then
     echo "Including lua-protobuf and Sparkplug lib"
     cp ../../../lua-protobuf/protoc.lua .lua/ || exit 1
     cp ../../../lua-protobuf/serpent.lua .lua/ || exit 1
-    cp ../../src/sparkplug/* .lua || exit 1
+    cp ../../src/sparkplug/SparkplugB.lua ../../src/sparkplug/rtl-sparkplug.pb .lua/ || exit 1
 else
     echo "../../../lua-protobuf not found; Not Including lua-protobuf and Sparkplug"
 fi
@@ -45,13 +44,6 @@ fi
 if [ -d "../../../LPeg" ]; then
     echo "Including LPeg"
     cp ../../../LPeg/re.lua .lua/ || exit 1
-    if [ -d "../../../CBOR" ]; then
-        echo "Including CBOR 'cbor_s.lua'"
-        mkdir -p .lua/org/conman
-        cp ../../../CBOR/cbor_s.lua .lua/org/conman || exit 1
-    else
-        echo "../../../CBOR not found; Not Including CBOR"
-    fi
 else
     echo "../../../LPeg not found; Not Including LPeg"
 fi

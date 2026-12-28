@@ -9,5 +9,4 @@
 build/resource-zip.cmd text eol=crlf
 .config text eol=lf
 .preload text eol=lf
-
-
+*.pb binary

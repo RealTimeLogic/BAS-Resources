@@ -117,6 +117,9 @@ function serverSock:run(binaryServer)
       end
     end
 
+    -- A transport may end without CloseSecureChannel. Retire Publish
+    -- requests for this channel before the next subscription timer tick.
+    server.services:closeSecureChannel(nil, server)
     if infOn then traceI(fmt("socket | %s Closing client socket.", sock)) end
     clients[sock] = nil
     sock:close()

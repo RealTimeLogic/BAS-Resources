@@ -1,5 +1,11 @@
 local function bind(host, port)
-  return ba.socket.bind(port, host)
+  if host == "*" then
+    return ba.socket.bind(port)
+  end
+  return ba.socket.bind(port, {
+    intf = host,
+    ipv6 = host ~= nil and host:find(":", 1, true) ~= nil
+  })
 end
 
 local function createSocket()

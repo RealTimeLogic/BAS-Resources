@@ -27,7 +27,7 @@ if [ "$SHARKSSL_PSA_CONSUMER" = "1" ]; then
     cp ../../src/mako/.lua/psatpm.lua .lua/tpm.lua || exit 1
 fi
 
-for required in .lua/seed.lua .lua/acme/runtime.lua .lua/acme/dns.lua .lua/acme/http.lua .lua/acme/_server.lua; do
+for required in .lua/acme/runtime.lua .lua/acme/dns.lua .lua/acme/http.lua .lua/acme/_server.lua; do
     if [ ! -f "$required" ]; then
         echo "Required ACME module $required was not packaged."
         exit 1
@@ -57,7 +57,7 @@ if [ -d "../../../lua-protobuf" ]; then
     echo "Including lua-protobuf and Sparkplug lib"
     cp ../../../lua-protobuf/protoc.lua .lua || exit 1
     cp ../../../lua-protobuf/serpent.lua .lua || exit 1
-    cp ../../src/sparkplug/* .lua || exit 1
+    cp ../../src/sparkplug/SparkplugB.lua ../../src/sparkplug/rtl-sparkplug.pb .lua/ || exit 1
 else
     echo "../../../lua-protobuf not found; Not Including lua-protobuf and Sparkplug"
 fi
@@ -65,13 +65,6 @@ fi
 if [ -d "../../../LPeg" ]; then
     echo "Including LPeg"
     cp ../../../LPeg/re.lua .lua/ || exit 1
-    if [ -d "../../../CBOR" ]; then
-        echo "Including CBOR 'cbor_s.lua'"
-        mkdir -p .lua/org/conman
-        cp ../../../CBOR/cbor_s.lua .lua/org/conman || exit 1
-    else
-        echo "../../../CBOR not found; Not Including CBOR"
-    fi
 else
     echo "../../../LPeg not found; Not Including LPeg"
 fi

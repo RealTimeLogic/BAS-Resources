@@ -2,6 +2,10 @@ local b64enc, jenc = ba.b64urlencode, ba.json.encode
 local b64dec, jdec = ba.b64decode, ba.json.decode
 local function table2B64(t) return b64enc(jenc(t)) end
 
+local function hmacKey(secret)
+   return type(secret)=="string" and #secret>0 and not secret:find("-----BEGIN ",1,true)
+end
+
 local function shallowCopy(t)
    local newTable = {}
    for k, v in pairs(t) do newTable[k] = v end
@@ -18,6 +22,7 @@ local function sign(payload, secret, options)
    local data = header .. "." .. payload
    local alg,htype=options.alg:sub(1,2),options.alg:sub(3)
    if "HS" == alg then
+      if not hmacKey(secret) then return nil,"Expected an HMAC secret" end
       signature=b64enc(ba.crypto.hash("hmac","sha"..htype, secret)(data)(true))
    else
       local hash = ba.crypto.hash("sha"..htype)(data)(true)
@@ -45,51 +50,96 @@ local function sign(payload, secret, options)
    }
 end
 
-local function verify(jwt, secret, kid)
-   local headerB64, payloadB64, signatureB64 = jwt:match("([^.]*)%.([^.]*)%.([^.]*)")
-   if not (headerB64 and payloadB64 and signatureB64) then
-      return nil, "Invalid JWT format"
+local keyTypes={
+   HS256="HMAC", HS384="HMAC", HS512="HMAC",
+   RS256="RSA", RS384="RSA", RS512="RSA",
+   ES256="SECP256R1", ES384="SECP384R1", ES512="SECP521R1"
+}
+local widths={ES256=32,ES384=48,ES512=66}
+
+local function decode(s)
+   local bytes=b64dec(s)
+   if bytes and b64enc(bytes)==s then return bytes end
+end
+
+local function verify(jwt, secret, alg, kid)
+   if type(jwt)~="string" then return nil,"Invalid JWT format" end
+   local a,b,c=jwt:match("^([%w_-]+)%.([%w_-]+)%.([%w_-]+)$")
+   if not a then return nil,"Invalid JWT format" end
+   -- Select the verifier from trusted application settings only.
+   local family=keyTypes[alg]
+   if not family then return nil,"Expected a supported JWT algorithm" end
+   local raw=decode(a)
+   if not raw then return nil,"Invalid JWT header" end
+   local header,more=jdec(raw,true,8)
+   if type(header)~="table" or more or header.alg~=alg or
+      header.crit~=nil or header.b64~=nil then
+      return nil,"Invalid JWT header"
    end
-   local header = jdec(b64dec(headerB64))
-   if not header or not header.alg then
-      return nil, "Invalid JWT header"
+   if kid==true then
+      if type(secret)~="table" or type(header.kid)~="string" or
+         #header.kid==0 or #header.kid>255 or header.kid:find("%c") then
+         return nil,"Invalid JWT key identifier"
+      end
+      secret=rawget(secret,header.kid)
+      if not secret then return nil,"Unknown JWT key identifier" end
+   elseif kid~=nil and kid~=false then
+      return nil,"Invalid JWT key selection"
    end
-   if true == kid then
-      kid=header.kid
-      if not kid then return nil, "no kid in payload" end
-      secret=secret[kid]
-      if not secret then return nil, "Secret not found for kid: "..tostring(kid) end
+   local signature=decode(c)
+   if not signature or #signature==0 or #signature>65535 then
+      return nil,"Invalid signature"
    end
-   local data = headerB64 .. "." .. payloadB64
-   local signature = b64dec(signatureB64)
-   local alg,htype=header.alg:sub(1,2),header.alg:sub(3)
-   local isValid
-   if "HS" == alg then
-      local expectedSig = ba.crypto.hash("hmac", "sha"..htype, secret)(data)(true)
-      isValid = expectedSig == signature
+   local data,digest=a.."."..b,"sha"..alg:sub(3)
+   local valid,err
+   if family=="HMAC" then
+      if not hmacKey(secret) then
+         return nil,"Expected an HMAC secret"
+      end
+      local expected=ba.crypto.hash("hmac",digest,secret)(data)(true)
+      valid=false
+      if #expected==#signature then
+         local diff=0
+         for i=1,#expected do
+            diff=diff | (expected:byte(i) ~ signature:byte(i))
+         end
+         valid=diff==0
+      end
    else
-      local hash = ba.crypto.hash("sha"..htype)(data)(true)
-      if "ES" == alg then
-	 local mid=#signature//2
-	 local r,s = signature:sub(1,mid),signature:sub(mid+1)
-	 signature=ba.crypto.sigparams(r,s)
-	 if not signature then return nil,"Invalid signature" end
+      local width=widths[alg]
+      local op={keytype=family}
+      if type(secret)=="table" then
+         if secret.alg~=nil and secret.alg~=alg then return nil,"Unexpected key algorithm" end
+         if width and not (secret.n or secret.e) and type(secret.x)=="string" and
+            type(secret.y)=="string" and #secret.x==width and #secret.y==width then
+            op.x,op.y=secret.x,secret.y
+         elseif not width and not (secret.x or secret.y) and
+            type(secret.n)=="string" and type(secret.e)=="string" then
+            op.n,op.e=secret.n,secret.e
+         else
+            return nil,"Unexpected public key type"
+         end
+      elseif type(secret)~="string" or #secret==0 then
+         return nil,"Expected a public key"
       end
-      local err
-      if "table" == type(secret) then
-	 local op=secret
-	 if not ((op.x and op.y) or (op.n and op.e)) then
-	    error("Missing keyparams",2)
-	 end
-	 isValid,err=ba.crypto.verify(signature, hash, op)
+      if width then
+         if #signature~=2*width then return nil,"Invalid signature" end
+         signature=ba.crypto.sigparams(signature:sub(1,width),signature:sub(width+1))
+         if not signature then return nil,"Invalid signature" end
+      end
+      local hash=ba.crypto.hash(digest)(data)(true)
+      if type(secret)=="table" then
+         valid,err=ba.crypto.verify(signature,hash,op)
       else
-	 isValid,err=ba.crypto.verify(signature, secret, hash)
+         valid,err=ba.crypto.verify(signature,secret,hash,op)
       end
-      if isValid == nil then return nil,err end
+      if valid==nil then return nil,err end
    end
-   local payload,err = jdec(b64dec(payloadB64))
-   if not payload then return nil,err end
-   return isValid, header, payload
+   raw=decode(b)
+   if not raw then return nil,"Invalid JWT payload" end
+   local payload,extra=jdec(raw,true,32)
+   if type(payload)~="table" or extra then return nil,"Invalid JWT payload" end
+   return valid,header,payload
 end
 
 return {

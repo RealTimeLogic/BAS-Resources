@@ -101,7 +101,17 @@ function metat.__index:close()
     return self.tp:close()
 end
 
+local function requireTrust(self,mechanism)
+   local c=self.tp:getcontrol()
+   local sock=c.sock and c:sock()
+   local host=self.peer
+   self.try(type(host)=="string" and host:match("^[^%s%c]+$") and
+            sock and sock.trusted and sock:trusted(host)==true,
+            mechanism.." requires trusted TLS")
+end
+
 function metat.__index:login(user, password)
+    requireTrust(self,"SMTP")
     self.try(self.tp:command("AUTH", "LOGIN"))
     self.try(self.tp:check("3.."))
     self.try(self.tp:credentialcmd(mime.b64(user)))
@@ -111,6 +121,7 @@ function metat.__index:login(user, password)
 end
 
 function metat.__index:plain(user, password)
+    requireTrust(self,"SMTP")
     local auth = "PLAIN " .. mime.b64("\0" .. user .. "\0" .. password)
     self.try(self.tp:command("AUTH", auth))
     return self.try(self.tp:check("2.."))
@@ -120,11 +131,7 @@ local function oauth(self,user,password,token)
    local tp,try=self.tp,self.try
    try(password==nil and type(user)=="string" and #user<=512 and user:match("^[^%s%c]+$"),
        "Invalid XOAUTH2 settings")
-   local c=tp:getcontrol()
-   local sock=c.sock and c:sock()
-   local host=self.peer
-   try(type(host)=="string" and host:match("^[^%s%c]+$") and sock and sock.trusted and sock:trusted(host)==true,
-       "XOAUTH2 requires trusted TLS")
+   requireTrust(self,"XOAUTH2")
    try(self.xoauth2,"XOAUTH2 not supported")
    if type(token)=="function" then
       local ok,value=pcall(token)
@@ -157,7 +164,9 @@ end
 
 function metat.__index:auth(user, password, ext, xoauth2)
     if xoauth2~=nil then return oauth(self,user,password,xoauth2) end
-    if not user or not password then return 1 end
+    if user==nil and password==nil then return 1 end
+    self.try(type(user)=="string" and #user>0 and type(password)=="string" and #password>0,
+             "Invalid SMTP credentials")
     if string.find(ext, "AUTH[^\n]+LOGIN") then
 	return self:login(user, password)
     elseif string.find(ext, "AUTH[^\n]+PLAIN") then
@@ -216,6 +225,10 @@ local function connect(mailt,help)
     if mailt.starttls then
        s.try(s.ext["STARTTLS"], "STARTTLS not supported")
        ext=s:starttls(mailt.domain,mailt.shark)
+    end
+    -- Check the negotiated connection even for an anonymous TLS relay.
+    if mailt.shark or mailt.starttls then
+       requireTrust(s,mailt.xoauth2~=nil and "XOAUTH2" or "SMTP")
     end
     if not help or s.ext.HELP then s:auth(mailt.user,mailt.password,ext,mailt.xoauth2) end
     return s

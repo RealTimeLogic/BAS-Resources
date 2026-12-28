@@ -1,11 +1,9 @@
 --[[
 soap.lua : soap stack for the Barracuda web server.
 
-Copyright (C) Real-Time Logic 2009
+Copyright (C) Real Time Logic LLC, 2009 - 2026
 
 V 1.0 April 2009
-Written by A. Sietsma
-
 --]]
 
 

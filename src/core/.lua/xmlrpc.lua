@@ -1,7 +1,7 @@
 --[[
 
 xmlrpc.lua: XML-RPC stack
-Copyright (C) Real-Time Logic 2010 - 2026
+Copyright (C) Real Time Logic LLC, 2010 - 2026
 $Id$
 
 The Lua XML-RPC implementation replaces the original C implementation.

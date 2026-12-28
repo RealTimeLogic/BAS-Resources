@@ -205,6 +205,26 @@ libraries. See [which files this affects](https://realtimelogic.com/ba/doc/en/Ho
 
 ## Compress the package and choose extras
 
+### Reproducible ZIP files on Linux
+
+The `mako.sh` and `XedgeMako.sh` Bash scripts use Info-ZIP and sort the
+file names. Set the optional `SOURCE_DATE_EPOCH` environment variable
+to a nonnegative integer number of seconds since the Unix epoch
+to store a common UTC timestamp. The builder timestamps a private copy,
+leaving the staged files untouched. Without this setting, ZIP entries keep
+their local file times.
+
+```sh
+# Run from build/ and use the current commit time for the release.
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) MinifyMakoZip=no ./mako.sh
+```
+
+Use the same inputs, file permissions and tools for each build. A fixed
+timestamp requires GNU `touch`. ZIP timestamps have two-second resolution.
+An invalid timestamp stops the build. Both scripts keep the previous archive
+if packaging fails. Windows builders and the standalone
+`xedgezip.lua` compressor use their existing settings.
+
 ### Standalone Xedge compression
 
 If flash is tight, we recommend [Efficient Compression Tool (ECT)](https://github.com/fhanau/Efficient-Compression-Tool).
@@ -279,17 +299,37 @@ in the host build.
 | --- | --- |
 | `lua-protobuf` | `protoc.lua`, `serpent.lua` and [Sparkplug B resources](https://realtimelogic.com/ba/doc/en/lua/Sparkplug.html#prerequisites) |
 | `LPeg` | `re.lua` for pattern matching |
-| `CBOR` and `LPeg` | `cbor_s.lua` for Concise Binary Object Representation (CBOR) |
 
-Sparkplug B reads `sparkplug_b.pb` directly, so the device can skip loading
-the schema compiler. If the file is missing, it reads `sparkplug_b.proto`.
-After editing [the schema](../src/sparkplug/sparkplug_b.proto), regenerate
-`sparkplug_b.pb` with a Protocol Buffers build of `xlua`. Run this from
-the repository root on Windows or Linux. Keep both files together.
+### Sparkplug B descriptor
+
+With Lua Protobuf enabled, Mako, Xedge and xlua package
+[`SparkplugB.lua`](../src/sparkplug/SparkplugB.lua) and
+[`rtl-sparkplug.pb`](../src/sparkplug/rtl-sparkplug.pb) in `.lua/`.
+Install both from the same revision. Replace the complete resource ZIP on
+upgrade. Rebuild firmware that embeds the ZIP. Sparkplug uses the native
+`pb` module directly. Other applications can still use `protoc.lua`.
+
+[build/sparkplug.lua](sparkplug.lua) defines the RTL wire mapping for the
+supported subset of [Sparkplug 3.0, section 6.4](https://sparkplug.eclipse.org/specification/version/3.0/documents/sparkplug-specification-3.0.0.pdf).
+The specification is copyright © 2016–2022 Eclipse Foundation. The tag
+numbers and value types allow other Sparkplug implementations to read
+the payloads. The internal message names are private to the plugin.
+
+The descriptor is already built. After changing the mapping, run these
+commands from the BAS-Resources root with a protobuf-enabled xlua. Include
+the generator and the updated descriptor together in source distributions.
 
 ```text
 xlua build/sparkplug.lua
+xlua build/sparkplug.lua --check
 ```
+
+The check compares the descriptor byte for byte without updating it.
+Use `xlua build/sparkplug.lua --proto` to print the equivalent proto2
+schema for inspection. No schema compiler or source schema is needed
+on the device for Sparkplug. Custom applications that used the previous
+descriptor directly should load their own schema or use
+`require"SparkplugB".encode` and `require"SparkplugB".decode`.
 
 ## Match the resources to the host
 
@@ -328,12 +368,23 @@ Xedge on Mako uses [Mako's CA list](../README.md#mkcacertsh).
 
 ### Random-generator startup
 
-The host initializes its random number generator before Lua starts.
-PSA builds use the platform provider. On other builds,
-[`seed.lua`](../src/core/.lua/seed.lua) adds [timing data and public randomness](https://realtimelogic.com/ba/doc/en/lua/utilities.html#ba_rndseed)
-to the platform's own input. Mako starts this task when it launches.
-Standalone Xedge waits until the clock is less than a day behind the
-firmware build time or the device receives a time synchronization event.
+Native Mako and xlua request 48 bytes from the operating system before
+starting Lua. If initialization fails, the host warns and continues.
+Operations that require secure randomness can fail until it is available.
+
+Native standalone Xedge calls [`xedgeGetEntropy`](https://realtimelogic.com/ba/examples/xedge/readme.html#entropy)
+before it opens the resource ZIP. The platform must supply the complete
+buffer or Xedge stops. PSA builds use the platform provider.
+Startup seeding requires no Internet connection or clock synchronization.
+
+### Standalone Xedge HTTPS
+
+Build BAS in UTC. Standalone Xedge generates its default self-signed
+certificate at startup using the BAS compile time as the start of a
+20-year validity period. Synchronizing the clock leaves that certificate
+unchanged. If automatic certificate management is waiting for the clock,
+the platform must send `_XedgeEvent("sntp")` after setting the time.
+See the [platform time requirements](https://realtimelogic.com/ba/examples/xedge/readme.html#time).
 
 ## Build tools
 
@@ -364,7 +415,7 @@ with LPeg beside BAS or set `LPEGDIR`. These Make settings apply to both
 bundled builds.
 
 ```text
-BA_ENABLE_LUA_OPCUA=0 NO_SQL=1 PROTOBUFDIR= CBORDIR= XLUA_MDNS=0 XLUA_DEBUGGER=0 XLUA_MODULE_INTERFACE=0
+BA_ENABLE_LUA_OPCUA=0 NO_SQL=1 PROTOBUFDIR= XLUA_MDNS=0 XLUA_DEBUGGER=0 XLUA_MODULE_INTERFACE=0
 ```
 
 Use `CFLAGS=/MT` on Windows x64 and a musl toolchain with

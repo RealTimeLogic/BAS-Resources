@@ -1,6 +1,6 @@
 --[[
 basoap.lua : soap integration for the Barracuda web server.
-Copyright (C) Real-Time Logic 2009
+Copyright (C) Real Time Logic LLC, 2009 - 2026
 --]]
 
 local soap=require"soap"

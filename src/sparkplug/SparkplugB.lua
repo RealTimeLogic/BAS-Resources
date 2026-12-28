@@ -1,25 +1,25 @@
--- Sparkplug B client. Copyright Real Time Logic
+-- Sparkplug B client. Copyright (c) Real Time Logic LLC, 2026.
 local fmt,slower,tinsert=string.format,string.lower,table.insert
-local PayloadNS <const> = ".org.eclipse.tahu.protobuf.Payload"
+local PayloadNS <const> = ".rtl.sp.Frame"
 
 local pb=(function()
    local ok,pb=pcall(require,"pb")
-   assert(ok, "\nThe lua protobuf C module is not included in the server")
+   assert(ok, "The lua protobuf C module is not included in the server")
    local vm=ba.openio"vm"
-   local desc=".lua/sparkplug_b.pb"
-   if vm.stat and vm:stat(desc) then
-      local fp <close> = assert(vm:open(desc))
-      assert(pb.load(assert(fp:read"*a")) and pb.type(PayloadNS), "Invalid Sparkplug descriptor")
-   else
-      -- Older resource packages supply only the source schema.
-      local fp <close> = assert(vm:open".lua/sparkplug_b.proto","sparkplug_b.proto not found")
-      assert(require"protoc":load(assert(fp:read"*a")), "Cannot parse .lua/sparkplug_b.proto")
-   end
+   local fp <close> = assert(vm:open".lua/rtl-sparkplug.pb","Missing .lua/rtl-sparkplug.pb")
+   local data=fp:read"*a"
+   assert(data and #data>0 and pb.load(data) and pb.type(PayloadNS), "Invalid Sparkplug descriptor")
    return pb
 end)()
 
 local function timestamp()
-   return ba.datetime"NOW":ticks()
+   local sec,nsec=ba.datetime"NOW":ticks()
+   local ms=nsec//1000000
+   if math.maxinteger < 2^32 then
+      -- lua-protobuf accepts decimal uint64 input without losing precision.
+      return fmt("%d%03d",sec,ms)
+   end
+   return sec*1000+ms
 end
 
 --------------------------- Encode ------------------------
@@ -312,7 +312,56 @@ end
 -- The Sparkplug protocol stack extends: https://realtimelogic.com/ba/doc/?url=MQTT.html
 ------------------------------------------------------------------------
 
+-- lua-protobuf can stop at an incomplete tag and return the fields it
+-- decoded so far. Check boundaries before decoding or dispatching commands.
+local byte <const> = string.byte
+local function varint(s,pos,last,bits)
+   local n=0
+   for shift=0,bits-1,7 do
+      if pos>last then error("truncated protobuf varint",0) end
+      local b=byte(s,pos)
+      pos=pos+1
+      if bits-shift<7 and b >= (1<<(bits-shift)) then
+         error("protobuf varint overflow",0)
+      end
+      n=n | ((b & 127)<<shift)
+      if b<128 then return pos,n end
+   end
+   error("invalid protobuf varint",0)
+end
+
+local function checkMessage(s,pos,last,kind,depth)
+   if depth>16 then error("Sparkplug nesting limit exceeded",0) end
+   while pos<=last do
+      local tag
+      pos,tag=varint(s,pos,last,32)
+      local field,wire=tag>>3,tag & 7
+      if field==0 then error("invalid protobuf field",0) end
+      if wire==0 then
+         pos=varint(s,pos,last,64)
+      elseif wire==2 then
+         local len
+         pos,len=varint(s,pos,last,31)
+         if len>last-pos+1 then error("truncated protobuf field",0) end
+         -- Only descend into declared submessages. Bytes, strings and
+         -- unknown length-delimited values can contain arbitrary data.
+         local _,_,child=pb.field(kind,field)
+         if child and child:sub(1,1)=="." then
+            checkMessage(s,pos,pos+len-1,child,depth+1)
+         end
+         pos=pos+len
+      elseif wire==1 or wire==5 then
+         local len=wire==1 and 8 or 4
+         if len>last-pos+1 then error("truncated protobuf field",0) end
+         pos=pos+len
+      else
+         error("invalid Sparkplug wire type",0)
+      end
+   end
+end
+
 local function decodePayload(pl)
+   checkMessage(pl,1,#pl,PayloadNS,0)
    local t,err=pb.decode(PayloadNS,pl)
    if t then
       t.metrics=t.metrics or {}

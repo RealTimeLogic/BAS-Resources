@@ -20,7 +20,7 @@ rem Select the TPM at build time, matching the native consumer setting.
 if "%SHARKSSL_PSA_CONSUMER%"=="1" (
    copy /y ..\..\src\mako\.lua\psatpm.lua .lua\tpm.lua >nul || goto BuildFailed
 )
-for %%i in (.lua\seed.lua .lua\acme\runtime.lua .lua\acme\dns.lua .lua\acme\http.lua .lua\acme\_server.lua) do (
+for %%i in (.lua\acme\runtime.lua .lua\acme\dns.lua .lua\acme\http.lua .lua\acme\_server.lua) do (
    if not exist "%%i" (
       echo Required ACME module %%i was not packaged.
       goto BuildFailed
@@ -49,7 +49,8 @@ if exist "..\..\..\lua-protobuf" (
    echo Including lua-protobuf and Sparkplug lib
    copy ..\..\..\lua-protobuf\protoc.lua .lua > nul || goto BuildFailed
    copy ..\..\..\lua-protobuf\serpent.lua .lua > nul || goto BuildFailed
-   copy ..\..\src\sparkplug\* .lua > nul || goto BuildFailed
+   copy ..\..\src\sparkplug\SparkplugB.lua .lua > nul || goto BuildFailed
+   copy /b ..\..\src\sparkplug\rtl-sparkplug.pb .lua > nul || goto BuildFailed
 ) else (
    echo ..\..\..\lua-protobuf not found; Not Including lua-protobuf and Sparkplug
 )
@@ -57,13 +58,6 @@ if exist "..\..\..\lua-protobuf" (
 if exist "..\..\..\LPeg" (
    echo Including LPeg
    copy ..\..\..\LPeg\re.lua .lua > nul || goto BuildFailed
-   if exist "..\..\..\CBOR" (
-      echo Including CBOR 'cbor_s.lua'
-      mkdir .lua\org\conman
-      copy ..\..\..\CBOR\cbor_s.lua .lua\org\conman > nul || goto BuildFailed
-   ) else (
-      echo ..\..\..\CBOR not found; Not Including CBOR
-   )
 ) else (
    echo ..\..\..\LPeg not found; Not Including LPeg
 )

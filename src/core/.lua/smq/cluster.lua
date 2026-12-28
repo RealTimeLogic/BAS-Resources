@@ -291,7 +291,6 @@ local createCntr=1
 
 local function create(smq,pwdOrMtl,op)
    local env
-   _G.ba.rndseed(_G.ba.clock()+os.time())
    local function onsub(tid) onsubscribe(env,tid) end
    local function nosubs(tid) nosubscribers(env,tid) end
    local function onpub(data,ptid,tid,subtid)

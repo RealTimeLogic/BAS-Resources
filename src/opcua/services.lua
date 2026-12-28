@@ -116,7 +116,15 @@ function Svc:processRequest(connection, msg, channel)
   local ok
   local result
   if deferred then
-    ok, result = pcall(service, self, msg.Body, channel, respond)
+    -- The peer can close between dequeuing a Publish and sending it.
+    -- A failed reply must not terminate the shared subscription timer.
+    local function reply(data, code)
+      local sent, err = pcall(respond, data, code)
+      if not sent and errOn then
+        traceE(fmt("%s Failed to send deferred %s response: %s", connection.logId, reqName, err))
+      end
+    end
+    ok, result = pcall(service, self, msg.Body, channel, reply)
   else
     ok, result = pcall(service, self, msg.Body, channel)
   end

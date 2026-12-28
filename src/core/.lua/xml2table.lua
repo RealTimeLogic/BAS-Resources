@@ -4,18 +4,8 @@
     constructs Lua table from event callbacks
 
     V 3.0 April 2009
-    Written by A. Sietsma
 
-    Copyright(C) 2007-2009 Adrian Sietsma
-    <adrian@sietsma.com>
-
-    A non-exclusive license is hereby granted to Real Time Logic to use
-    this software module on the condition that this source code is not
-    modified without the express permission of Adrian Sietsma.
-
-    Redistribution and use in source and binary forms, with or without
-    modification, is permitted only with express written consent of
-    Adrian Sietsma. Unauthorized use is prohibited.
+    Copyright (C) Real Time Logic LLC, 2007 - 2026
 --]]
 
 local gsub = string.gsub

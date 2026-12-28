@@ -40,7 +40,20 @@ local function perr(msg) trace("sendmail failed:",msg) return nil,msg end
 
 local function sendmail(m)
    -- copy smtp settings to new table
-   local cfg
+   local cfg={}
+   if sT.consec == "tls" or sT.consec == "starttls" then
+      cfg.shark=ba.sharkclient()
+      if not cfg.shark then return perr("SMTP TLS unavailable") end
+      cfg.starttls=sT.consec == "starttls"
+   elseif sT.useauth then
+      return perr("SMTP authentication requires TLS or STARTTLS")
+   elseif sT.consec and sT.consec ~= "none" then
+      return perr("Unknown SMTP connection security setting")
+   end
+   if sT.useauth then
+      cfg.user=sT.user
+      cfg.password=sT.password
+   end
    if pT then
       local http,err = require"httpc".create{
 	 proxy=pT.name,socks=pT.socks,proxyport=pT.port,proxycon=true}
@@ -50,19 +63,11 @@ local function sendmail(m)
       if status ~= "prxready" then
 	 return perr(fmt("proxy connection failed: %s",status))
       end
-      cfg={server=ba.socket.http2sock(http)}
+      cfg.server=ba.socket.http2sock(http)
+      if not cfg.server then return perr("SMTP proxy connection unavailable") end
+      cfg.peername=sT.server
    else
-      cfg={server=sT.server,port=sT.port}
-   end
-   if sT.useauth then
-      cfg.user=sT.user
-      cfg.password=sT.password
-      if sT.consec == "tls" then
-	 cfg.shark=ba.sharkclient()
-      elseif sT.consec == "starttls" then
-	 cfg.starttls=true
-	 cfg.shark=ba.sharkclient()
-      end
+      cfg.server,cfg.port=sT.server,sT.port
    end
    -- Create send mail object
    local mail=socket.mail(cfg)

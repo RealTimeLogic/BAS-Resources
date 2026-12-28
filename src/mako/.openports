@@ -74,7 +74,12 @@ end
 cfg.intf=conf.host
 local port=findListenSocket(conf.port or 80,9357,9370)
 cfg.intf=conf.sslhost
-local sport=findListenSocket(conf.sslport or 443,9443,9460)
+local sport=0
+if conf.sslport~=0 and not ba.psa and not pcall(ba.rndbs,1) then
+   tracep(false,0,"Warning: HTTPS disabled. Secure randomness unavailable.")
+else
+   sport=findListenSocket(conf.sslport or 443,9443,9460)
+end
 ba.serverport=port
 ba.serversslport=sport
 
@@ -153,10 +158,11 @@ local function mkshark(cf, usebuiltin, keys, certs)
 	 if ba.create.sharkcert then
 	    cert,err=ba.create.sharkcert(xio,certf,keyf,"sharkssl")
 	 end
-	 if not cert then
+	 if not cert and err~="Certificate key mismatch" then
 	    local certd=rw.file(xio,certf)
-	    op,err=rw.json(xio,keyf)
-	    if op and certd then
+	    op=rw.json(xio,keyf)
+	    if type(op)=="table" and certd then
+               err=nil
                local n=op.keyname
                if type(n) ~= "string" then
                   err="corrupt"
@@ -178,6 +184,9 @@ local function mkshark(cf, usebuiltin, keys, certs)
       end
       if cf.keyfile then
 	 if type(cf.certfile) == 'table' then
+            if type(cf.keyfile)~="table" or #cf.certfile==0 or #cf.certfile~=#cf.keyfile then
+               return nil,"Expected matching certificate and key file lists"
+            end
 	    for ix,certf in ipairs(cf.certfile) do
 	       findAndLoadCert(loadCert,certf, cf.keyfile[ix])
 	       if err then break end
@@ -196,7 +205,9 @@ local function mkshark(cf, usebuiltin, keys, certs)
       if err then return nil,err end
       if cf.keyfile or cf.certfile then return nil,"Both keyfile and certfile are required" end
       local selfsigned=assert(iovm:loadfile".lua/selfsigned.lua")
-      return selfsigned(shrk,"mako-default")
+      if ba.psa then return selfsigned(shrk,"mako-default") end
+      -- A persistent native identity must be provisioned for this installation.
+      return selfsigned(shrk)
    else
       err="No Cert"
    end
@@ -204,9 +215,8 @@ local function mkshark(cf, usebuiltin, keys, certs)
    return shrk
 end
 
-shark,err=mkshark(conf, true)
-
 if sport ~= 0 then
+   shark,err=mkshark(conf, true)
    if not err then
       local info
       local function rsa(con)

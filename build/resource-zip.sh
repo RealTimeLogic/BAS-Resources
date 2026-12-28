@@ -6,12 +6,44 @@ minify=${BAS_MINIFY_LUA:-$2}
 mode=
 if [[ $standalone == yes && ${XEDGE_PRECOMPILE_LUA,,} == yes ]]; then mode=bytecode; fi
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
+
+# Build a fresh archive beside the destination. A failed traversal, sort or
+# compression must leave the previous package intact.
+pack_zip() (
+    set -o pipefail
+    local work file
+    work=$(mktemp -d -- "$archive.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$work"' EXIT
+    if [[ -n $SOURCE_DATE_EPOCH ]]; then
+        if [[ ! $SOURCE_DATE_EPOCH =~ ^[0-9]+$ ]]; then
+            echo "SOURCE_DATE_EPOCH must be a nonnegative integer." >&2
+            exit 1
+        fi
+        # Normalize a private copy so links and board staging files stay intact.
+        cp -RL . "$work/files" || exit 1
+        cd "$work/files" || exit 1
+        export TZ=UTC0
+        find . -type f -exec touch -m -d "@$SOURCE_DATE_EPOCH" {} + || exit 1
+    fi
+    # Info-ZIP reads one name per line. Reject ambiguous names and dangling links.
+    find -L . \( -type f -o -type l \) -print0 |
+        while IFS= read -r -d '' file; do
+            if [[ ! -f $file || $file == *$'\n'* || $file == *$'\r'* ]]; then
+                printf 'Invalid ZIP input: %q\n' "$file" >&2
+                exit 1
+            fi
+            printf '%s\n' "$file"
+        done | LC_ALL=C sort > "$work/list" || exit 1
+    zip -9 -q -X -D -MM "$work/resources.zip" -@ < "$work/list" || exit 1
+    mv -f -- "$work/resources.zip" "$archive"
+)
+
 pack() {
     if [[ $standalone == yes && -n $xlua ]]; then
         "$xlua" "$script_dir/xedgezip.lua" "$archive"
     else
         echo "Creating ZIP with zip (level 9)."
-        zip -D -X -q -u -r -9 "$archive" .
+        pack_zip
     fi
 }
 

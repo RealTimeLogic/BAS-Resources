@@ -11,7 +11,6 @@ for i in $executables; do
     fi
 done
 
-if [ -f "Xedge.zip" ]; then rm -f Xedge.zip; fi
 if [ -d "XedgeBuild" ]; then rm -rf XedgeBuild; fi
 
 mkdir XedgeBuild || exit 1

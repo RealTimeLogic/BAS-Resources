@@ -421,6 +421,8 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
    }
 
    local function service(_ENV,rel,session)
+      -- Direct DAV responses and delegated file reads bypass the reader defaults.
+      request:setheader("X-Content-Type-Options","nosniff")
       if filterservice then rel=filterservice(_ENV,rel,session) end
       cmd=request
       rel=normalizepath(_ENV,rel)
@@ -456,7 +458,7 @@ local function newWFS(name,priority,io,lockdir,maxuploads,maxlocks,lspfunc)
    resrdr:header{
       ["x-xss-protection"]="1; mode=block",
       ["x-frame-options"]="SAMEORIGIN",
-      ["x-content-type"]="nosniff",
+      ["x-content-type-options"]="nosniff",
    }
    resrdr:setfunc(service)
    dav=ba.create.dav(name,priority,io,lockdir,maxuploads,maxlocks)
