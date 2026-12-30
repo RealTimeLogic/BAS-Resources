@@ -135,7 +135,8 @@ local function init()
 	 if dio:stat(dir) or dio:mkdir(dir) then return dir end
       end
    end
-   dir(mkdbdir(_G.require"loadconf".dbdir) or mkdbdir(_G.mako.cfgdir) or
+   local base=_G.require"loadconf".dbdir or _G.mako.dbdir
+   dir(mkdbdir(base) or mkdbdir(_G.mako.cfgdir) or
        mkdbdir(_G.ba.openio"home":realpath"") or mkdbdir(_G.mako.execpath))
 end
 init()
