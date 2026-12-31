@@ -80,7 +80,7 @@ Use this table to find the [Lua libraries](src/core/.lua) for your build.
 | --- | --- |
 | Call a web service with the [HTTP client](https://realtimelogic.com/ba/doc/en/lua/http-client.html#http) or [managed client](https://realtimelogic.com/ba/doc/en/lua/http-client.html#managed) | `http.lua`, `httpm.lua` |
 | Publish and subscribe with [MQTT 5](https://realtimelogic.com/ba/doc/en/lua/MQTT.html#create) or [MQTT 3.1.1](https://realtimelogic.com/ba/doc/en/lua/MQTT3.html#connect) | `mqttc.lua` loads `mqtt5c.lua` or `mqtt3c.lua` |
-| [Read a Modbus register](https://realtimelogic.com/ba/doc/en/lua/Modbus.html#rholding) | `modbus/client.lua` |
+| [Read a Modbus register](https://realtimelogic.com/ba/doc/en/lua/Modbus.html#rholding) or [connect over TLS](https://realtimelogic.com/ba/doc/en/lua/Modbus.html#tls) | `modbus/client.lua` |
 | Send live browser updates with [Simple Message Queue (SMQ)](https://realtimelogic.com/ba/doc/en/SMQ.html#example7) | `smq/` and the [browser client](src/core/smq.js) |
 | [Read JavaScript Object Notation (JSON) data as it arrives](https://realtimelogic.com/ba/doc/en/lua/json.html#JSONS) or [verify a JSON Web Token](https://realtimelogic.com/ba/doc/en/lua/crypto.html#jwt_verify) | `JSONS.lua`, `jwt.lua` |
 | [Use SOAP](https://realtimelogic.com/ba/doc/en/lua/soap.html#examples), [parse XML](https://realtimelogic.com/ba/doc/en/lua/xparser.html#sample) or [call an XML-RPC service](https://realtimelogic.com/ba/doc/en/lua/xml-rpc.html#math-service) | `soap.lua`, `basoap.lua`, `xml2table.lua`, `xmlrpc.lua` |
@@ -111,9 +111,17 @@ folders.
 
 ### TPM and default TLS identity
 
-Mako and standalone Xedge create a default Transport Layer Security
-(TLS) certificate using a named key in the Trusted Platform Module
-(TPM). Clients must trust this self-signed certificate explicitly.
+Mako and standalone Xedge use [selfsigned.lua](src/core/.lua/selfsigned.lua)
+to create their default Transport Layer Security (TLS) server certificates.
+Standalone Xedge and PSA builds of Mako use a named Trusted Platform Module
+(TPM) key. Native Mako creates a fresh software key. Clients must trust the
+self-signed certificate explicitly.
+
+Use a matching BAS runtime and resource package. The helper selects
+`tlsServer` with `selfSigned=true`. The [Modbus client example](https://realtimelogic.com/ba/doc/en/lua/Modbus.html#tls-tpm)
+uses `tlsClient` with the same option and exports the public certificate
+for the server to trust.
+
 See [server certificate options](https://realtimelogic.com/ba/doc/en/Mako.html#certificate)
 and [how Xedge protects its settings](https://realtimelogic.com/ba/doc/en/Xedge.html#config-encryption).
 

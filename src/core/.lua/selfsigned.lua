@@ -30,9 +30,9 @@ local serial=string.unpack(">I8",ba.rndbs(8))&0x7fffffffffffffff
 if serial==0 then serial=1 end
 local cert
 cert,err=t.createcertificate(key,csr,validFrom,validTo,serial,
-   {profile="tlsServerSelfSigned",approveSANs=approve,asSharkCert=true})
+   {profile="tlsServer",selfSigned=true,approveSANs=approve,asSharkCert=true})
 if not cert then return nil,err end
--- PSA and older hosts return PEM.
+-- PSA returns PEM and retains the private key.
 if type(cert)=="string" then
    if name then
       cert,err=t.sharkcert(name,cert)

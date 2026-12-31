@@ -138,38 +138,25 @@ local function readbytesResp(data,vtype)
    return dectype(data,sbyte(data,9),vtype)
 end
 
-local function retTrueResp() return true end
+local function writeResp() return true end
+local function exceptionResp(data) return nil,sbyte(data,9) end
 
--- Manage Response (switch statement)
-local mrespT={
-   [READ_COILS]=readbitsResp,
-   [READ_DISCRETE_INPUTS]=readbitsResp,
-   [READ_HOLDING_REGISTERS]=readbytesResp,
-   [READ_INPUT_REGISTERS]=readbytesResp,
-   [WRITE_SINGLE_COIL]=retTrueResp,
-   [WRITE_SINGLE_REGISTER]=retTrueResp,
-   [WRITE_MULTIPLE_COILS]=retTrueResp,
-   [WRITE_MULTIPLE_REGISTERS]=retTrueResp,
-   [READ_WRITE_MULTIPLE_REGISTERS]=readbytesResp,
-}
---End: Modbus response management
-
--- Synchronous and asynchronous response management
-local function responseMatches(data,request)
-   if sbyte(data,7) ~= sbyte(request,1) then return false end
+-- Select the decoder only if the reply matches the outstanding request.
+local function responseDecoder(data,request)
+   if sbyte(data,7) ~= sbyte(request,1) then return end
    local func=sbyte(request,2)
-   if sbyte(data,8) == func+0x80 then return #data==9 end
-   if sbyte(data,8) ~= func then return false end
-   local len=n2h(2,request,5)
+   if sbyte(data,8) == func+0x80 then return #data==9 and exceptionResp end
+   if sbyte(data,8) ~= func then return end
+   local len,decode=n2h(2,request,5)
    if func==READ_COILS or func==READ_DISCRETE_INPUTS then
-      len=(len+7)//8
+      len,decode=(len+7)//8,readbitsResp
    elseif func==READ_HOLDING_REGISTERS or func==READ_INPUT_REGISTERS or
           func==READ_WRITE_MULTIPLE_REGISTERS then
-      len=len*2
+      len,decode=len*2,readbytesResp
    else
-      return ssub(data,7)==request
+      return ssub(data,7)==request and writeResp
    end
-   return #data==len+9 and sbyte(data,9)==len
+   return #data==len+9 and sbyte(data,9)==len and decode
 end
 
 local function close(self)
@@ -186,18 +173,11 @@ local function rpcResp(self)
       local cbT = self.rspQ[trans]
       if cbT then
 	 self.rspQ[trans]=nil
-	 local func = sbyte(data,8)
-	 if not responseMatches(data,cbT[3]) then
-	    data,err=nil,"invalidresponse"
-	 elseif func & 0x80 ~= 0 then
-	    data,err = nil,sbyte(data,9)
+	 local decode=responseDecoder(data,cbT[3])
+	 if decode then
+	    data,err=decode(data,cbT[2])
 	 else
-	    local mresp=mrespT[func] -- Get modbus response management func
-	    if mresp then
-	       data,err = mresp(data, cbT[2]) -- (data, vtype) : Ref-Q
-	    else
-	       data,err=nil,fmt("server resp: invalid function code: %d",func)
-	    end
+	    data,err=nil,"invalidresponse"
 	 end
 	 self.inqueue = self.inqueue-1
 	 if self.async then
@@ -394,31 +374,39 @@ function C:close()
 end
 
 local function connect(addr,opt)
-   local sock,err
-   opt = opt or {}
-   local self=setmetatable({rspQ={},inqueue=0,transaction=0,timeout=opt.timeout or 3000},C)
-   local onclose=type(opt.onclose) == "function" and opt.onclose
-   if type(addr) == "string" then
-      sock,err=ba.socket.connect(addr,opt.port or 502,opt)
+   opt=opt or {}
+   local sock,host,err=addr
+   local shark=opt.shark
+   local supplied=type(addr)=="userdata" and type(addr.trusted)=="function"
+   local adapter=type(addr)=="table" and type(addr.read)=="function"
+   if type(addr)=="string" then
+      host=addr
+      local port=opt.port or (shark and 802 or 502)
+      if not shark and tonumber(port)==802 then return nil,"sslnotenabled" end
+      if shark and (host=="" or host:find("%z")) then error("Invalid TLS address",2) end
+      sock,err=ba.socket.connect(host,port,opt)
       if not sock then return nil,err end
-      self.sock=sock
-   elseif type(addr) == "userdata" and type(addr.trusted) == "function" then
-      sock,self.sock=addr,addr
-   elseif type(addr) == "table" and type(addr.read) == "function" then
-      self.sock,self.async,self.onclose=addr,true,onclose
-      return self, function() asyncRec(addr, self) end
-   else
+   elseif shark~=nil or not (supplied or adapter) then
       error(fmtArgErr(1,"connect","string",addr),2)
    end
-   if sock:owner() or opt.async then
-      self.async=true
-      self.onclose = onclose
-      if type(opt.async) == "function" then self.ontimeout=opt.async end
-      if sock:owner() then -- Already in cosocket mode
-	 return self, function() asyncRec(sock, self) end
-      else
-	 sock:event(asyncRec, "s", self)
+   if shark or supplied then
+      -- A supplied socket retains the name and trust store used to open it.
+      local trusted,status=sock:trusted(host)
+      if supplied and status=="sslnotenabled" then
+         local peer,port=sock:peername()
+         if peer then trusted=port~=802 else status=port end
       end
+      if not trusted then sock:close() return nil,status end
+   end
+   local self=setmetatable({sock=sock,rspQ={},inqueue=0,transaction=0,timeout=opt.timeout or 3000},C)
+   local owned=adapter or sock:owner()
+   if owned or opt.async then
+      self.async=true
+      if type(opt.onclose)=="function" then self.onclose=opt.onclose end
+      if not adapter and type(opt.async)=="function" then self.ontimeout=opt.async end
+      if owned then return self, function() asyncRec(sock,self) end end
+      local ok,status=sock:event(asyncRec,"s",self)
+      if not ok then close(self) return nil,status end
    end
    return self
 end

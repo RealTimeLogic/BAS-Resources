@@ -49,6 +49,7 @@ local function tryGenCertificate(isClient, hostname, applicationName, applicatio
 
   local policy = {
     profile = isClient and "opcuaClient" or "opcuaServer",
+    selfSigned = true,
     approveSANs = function(names)
       if #names ~= (isClient and 1 or 2) then return false end
       local dns, uri = false, false
