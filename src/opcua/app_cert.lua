@@ -50,20 +50,6 @@ local function tryGenCertificate(isClient, hostname, applicationName, applicatio
   local policy = {
     profile = isClient and "opcuaClient" or "opcuaServer",
     selfSigned = true,
-    approveSANs = function(names)
-      if #names ~= (isClient and 1 or 2) then return false end
-      local dns, uri = false, false
-      for _, name in ipairs(names) do
-        if not dns and hostname and name.type == "DNS" and name.value == hostname then
-          dns = true
-        elseif not uri and name.type == "URI" and name.value == applicationUri then
-          uri = true
-        else
-          return false
-        end
-      end
-      return (isClient or dns) and uri
-    end,
   }
 
   -- Omit the issuer and sign with the application's own key.
@@ -78,7 +64,7 @@ end
 
 local function genCertificate(isClient, hostname, applicationName, applicationUri)
   if not isClient and
-      (type(hostname) ~= "string" or hostname == "" or hostname:find("[;%c]")) then
+      (type(hostname) ~= "string" or hostname == "" or hostname:find("[:;%c]")) then
     error("invalid certificate hostname")
   end
   if type(applicationName) ~= "string" or applicationName == "" or applicationName:find("%c") then
