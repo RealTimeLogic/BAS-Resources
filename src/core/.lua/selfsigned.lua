@@ -19,8 +19,6 @@ end
 local csr
 csr,err=t.createcsr(key,{commonname="localhost"},"localhost;IP:127.0.0.1",{},{})
 if not csr then return nil,err end
--- The CSR and its names were generated locally above.
-local function approve() return true end
 if not validFrom then
    local now=os.time()
    validFrom=os.date("!*t",now-60)
@@ -30,7 +28,7 @@ local serial=string.unpack(">I8",ba.rndbs(8))&0x7fffffffffffffff
 if serial==0 then serial=1 end
 local cert
 cert,err=t.createcertificate(key,csr,validFrom,validTo,serial,
-   {profile="tlsServer",selfSigned=true,approveSANs=approve,asSharkCert=true})
+   {profile="tlsServer",selfSigned=true,asSharkCert=true})
 if not cert then return nil,err end
 -- PSA returns PEM and retains the private key.
 if type(cert)=="string" then
